@@ -1,0 +1,30 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fragmint", "Fragmint\Fragmint.csproj", "{2DB06B2F-85CA-5CCF-9083-94D399E0E75A}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fragmint.Example", "Fragmint.Example\Fragmint.Example.csproj", "{BC08A177-1399-57CE-9315-9AB41A129208}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fragmint.Tests", "Fragmint.Tests\Fragmint.Tests.csproj", "{09FEB14E-6C53-5ED6-85F7-8C3437DF896B}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{2DB06B2F-85CA-5CCF-9083-94D399E0E75A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{2DB06B2F-85CA-5CCF-9083-94D399E0E75A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{2DB06B2F-85CA-5CCF-9083-94D399E0E75A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{2DB06B2F-85CA-5CCF-9083-94D399E0E75A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{BC08A177-1399-57CE-9315-9AB41A129208}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{BC08A177-1399-57CE-9315-9AB41A129208}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{BC08A177-1399-57CE-9315-9AB41A129208}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{BC08A177-1399-57CE-9315-9AB41A129208}.Release|Any CPU.Build.0 = Release|Any CPU
+		{09FEB14E-6C53-5ED6-85F7-8C3437DF896B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{09FEB14E-6C53-5ED6-85F7-8C3437DF896B}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{09FEB14E-6C53-5ED6-85F7-8C3437DF896B}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{09FEB14E-6C53-5ED6-85F7-8C3437DF896B}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

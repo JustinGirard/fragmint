@@ -1,0 +1,147 @@
+"""Real-HTTP graph transfer journey against an isolated Node MCP host."""
+
+import hashlib
+import json
+from pathlib import Path
+
+from fragmint import Fragmint
+
+
+DEBUG = True
+
+
+def dprint(*a, **k):
+    if DEBUG:
+        print(*a, **k)
+
+
+def test_developer_can_take_a_node_and_graph_full_circle(host, test_account):
+    d_root = Path(host.root)
+    for d_name, d_destination in (
+        ("http", host.url),
+        ("local", str(d_root / "local-client")),
+    ):
+        d_artifacts = d_root / f"client-{d_name}"
+        d_artifacts.mkdir()
+        if d_name == "local":
+            Path(d_destination).mkdir()
+        dprint(f"PROOF client destination: kind={d_name!r} destination={d_destination!r}")
+        run_node_graph_journey(d_destination, test_account, d_artifacts)
+
+
+def run_node_graph_journey(destination, test_account, d_artifacts):
+    client = Fragmint.connect(
+        host=destination,
+        account=Fragmint.create_account(
+            email=test_account.email,
+            token=test_account.token,
+        ),
+    )
+
+    # 1. No graph setup required for the first node.
+    d_profile = client.nodes.create(
+        client.nodes.args.create(type="FieldSet", name="Profile")
+    )
+    d_default_graph = client.graphs.get_default(
+        client.graphs.args.get_default()
+    )
+    assert d_profile.graph_id == d_default_graph.id
+    assert client.graphs.list(client.graphs.args.list()) == [d_default_graph]
+    dprint(f"PROOF default graph: graph_id={d_default_graph.id!r} node_id={d_profile.id!r}")
+
+    # 2. Edit, then read through a fresh client to prove persistence.
+    client.nodes.edit(client.nodes.args.edit(
+        id=d_profile.id,
+        data=client.nodes.args.create_profile_fields(title="Hello", count=2),
+    ))
+    reopened = Fragmint.connect(host=destination, account=test_account.credentials)
+    assert reopened.nodes.get(
+        reopened.nodes.args.get(id=d_profile.id)
+    ).data == client.nodes.args.create_profile_fields(title="Hello", count=2)
+    dprint(f"PROOF node edit persisted: node_id={d_profile.id!r}")
+
+    # 3. Download the entire graph through Node MCP's ticketed package API.
+    d_local = reopened.graphs.download(reopened.graphs.args.download(
+        id=d_default_graph.id, destination=str(d_artifacts / "default-graph"),
+    ))
+    d_source_graph = json.loads(
+        (Path(d_local.path) / "executions" / "Default.json").read_text()
+    )
+    assert list(d_source_graph) == [d_profile.id]
+    d_source_node = d_source_graph[d_profile.id]
+    assert d_source_node["name"] == "Profile"
+    assert d_source_node["clas"] == "FieldSet"
+    assert d_source_node["settings"]["data_session"]["root"] == "./"
+    assert d_source_node["settings"]["cache_path"] == d_profile.id
+    assert d_source_node["dependencies"]["set_data"] == {"title": "Hello", "count": 2}
+    assert set(d_source_node) == {"name", "clas", "settings", "dependencies"}
+    dprint(f"PROOF graph downloaded: graph_id={d_default_graph.id!r} path={d_local.path!r}")
+
+    # 4. Upload that editable local graph directory under a new identity.
+    d_restored = reopened.graphs.upload(reopened.graphs.args.upload(
+        source=d_local.path, name="Restored Project",
+    ))
+    assert d_restored.id != d_default_graph.id
+    d_restored_local = reopened.graphs.download(reopened.graphs.args.download(
+        id=d_restored.id, destination=str(d_artifacts / "restored-graph"),
+    ))
+    d_restored_graph = json.loads(
+        (Path(d_restored_local.path) / "executions" / "Restored Project.json").read_text()
+    )
+    assert d_restored_graph == d_source_graph
+    dprint(f"PROOF graph restored: source={d_default_graph.id!r} copy={d_restored.id!r}")
+
+    # 5. Upload real local bytes into the restored graph.
+    d_test_bytes = b"Fragmint real HTTP graph asset\x00\xff"
+    d_test_file = d_artifacts / "example.bin"
+    d_test_file.write_bytes(d_test_bytes)
+    d_receipt = reopened.graphs.upload(reopened.graphs.args.upload(
+        id=d_restored.id, source=str(d_test_file), path="assets/example.bin"
+    ))
+    assert d_receipt.size == len(d_test_bytes)
+    assert d_receipt.sha256 == hashlib.sha256(d_test_bytes).hexdigest()
+    dprint(f"PROOF upload bytes: size={d_receipt.size!r} sha256={d_receipt.sha256!r}")
+
+    # 6. Download the graph again to verify server-persisted file bytes.
+    d_with_asset = reopened.graphs.download(
+        reopened.graphs.args.download(
+            id=d_restored.id, destination=str(d_artifacts / "graph-with-asset"),
+        )
+    )
+    assert (Path(d_with_asset.path) / "assets" / "example.bin").read_bytes() == d_test_bytes
+    d_with_asset_graph = json.loads(
+        (Path(d_with_asset.path) / "executions" / "Restored Project.json").read_text()
+    )
+    assert d_with_asset_graph == d_source_graph
+    dprint(f"PROOF graph asset downloaded: graph_id={d_restored.id!r}")
+
+    # 7. Re-upload the downloaded graph and verify both node and file survived.
+    d_round_trip = reopened.graphs.upload(reopened.graphs.args.upload(
+        source=d_with_asset.path, name="Round Trip",
+    ))
+    assert d_round_trip.id not in {d_default_graph.id, d_restored.id}
+    d_round_trip_local = reopened.graphs.download(reopened.graphs.args.download(
+        id=d_round_trip.id, destination=str(d_artifacts / "round-trip"),
+    ))
+    d_round_trip_root = Path(d_round_trip_local.path)
+    assert (d_round_trip_root / "assets" / "example.bin").read_bytes() == d_test_bytes
+    d_round_trip_graph = json.loads(
+        (d_round_trip_root / "executions" / "Round Trip.json").read_text()
+    )
+    assert d_round_trip_graph == d_source_graph
+    dprint(f"PROOF graph round trip: graph_id={d_round_trip.id!r}")
+
+    # Verify the retained inspection set before the host fixture tears down.
+    for name in ("default-graph", "restored-graph", "graph-with-asset", "round-trip"):
+        assert (d_artifacts / name / "__graph_package_info.json").is_file()
+    assert d_test_file.read_bytes() == d_test_bytes
+    dprint(f"PROOF retained node and asset artifacts: root={d_artifacts!s}")
+
+    client.close()
+    reopened.close()
+
+
+if __name__ == "__main__":
+    import pytest
+
+    raise SystemExit(pytest.main([__file__]))

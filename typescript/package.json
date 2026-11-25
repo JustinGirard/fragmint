@@ -1,0 +1,55 @@
+{
+  "name": "fragmint",
+  "version": "0.1.0-alpha.1",
+  "description": "Typed, Node-oriented Fragmint SDK with browser-safe outbound client and Node.js command host",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/client/index.d.ts",
+      "import": "./dist/client/index.js",
+      "default": "./dist/client/index.js"
+    },
+    "./client": {
+      "types": "./dist/client/index.d.ts",
+      "import": "./dist/client/index.js",
+      "default": "./dist/client/index.js"
+    },
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "import": "./dist/server/index.js",
+      "default": "./dist/server/index.js"
+    }
+  },
+  "types": "./dist/client/index.d.ts",
+  "main": "./dist/client/index.js",
+  "files": [
+    "dist/",
+    "README.md",
+    "examples/"
+  ],
+  "scripts": {
+    "build": "tsc --project tsconfig.json",
+    "test:compile": "tsc --project tsconfig.test.json",
+    "test": "npm run build && npm run test:compile && node --test .test-dist/tests/*.test.js",
+    "pack:check": "npm run build && npm pack --dry-run --json",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "typescript": "~5.8.3",
+    "@types/node": "^22.15.0"
+  },
+  "license": "MIT",
+  "keywords": [
+    "fragmint",
+    "typescript",
+    "node",
+    "sdk"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

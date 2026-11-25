@@ -1,0 +1,599 @@
+"""Static Fragmint operations over destination adapters."""
+
+import base64
+import hashlib
+import io
+from functools import partial
+from pathlib import Path, PurePosixPath
+import stat
+import time
+import uuid
+import zipfile
+
+from ai_services.node_mcp import (
+    AddGraphArgs, CreateNodePayload, DownloadTicketStatusArgs, ExecuteArgs,
+    NodeTarget,
+    FinalizeUploadArgs, GraphOpArgs, InstallGraphPackageArgs, ListGraphsArgs,
+    PrepareDownloadArgs, RegisterGraphByIdArgs, RegisterUploadArgs,
+    RequestDownloadBytesArgs, SetFieldsPayload, UploadChunkArgs,
+)
+from clients.python.client_data import InvokeSpec
+from nodejobs.dependencies.BaseData import BaseData
+from nodejobs.dependencies.BaseService import BaseService
+from nodejobs.dependencies.BaseSession import DataSession
+from nodejobs.dependencies.CachingComponent import CachingComponent
+
+from .destinations import HttpDestination, LocalDestination
+from .registries import GraphRegistry, HttpGraphRegistry, LocalGraphRegistry
+from .models import (
+    ConnectionSpec, CreateNodeRequest, DownloadBytesResult, DownloadGraphRequest,
+    DownloadTicketResult, GraphDownloadReceipt, GraphFileResult, GraphListResult,
+    GraphNodeEntry, GraphOperationResult, GraphReadResult, GraphRecord,
+    GraphRegistrationResult, GraphUploadReceipt, GetNodeRequest, HttpInvokeRequest,
+    ListGraphsRequest, NodeDetail, NodeRecord, PreparedDownload, InstallResult,
+    UploadGraphFileRequest, UploadGraphRequest, UploadResult,
+)
+
+
+class _NodeMethods:
+    def __init__(self, invoke):
+        self.invoke = invoke
+
+    def __call__(self, data_session):
+        return _NodeMethods(
+            lambda method, args: self.invoke(method, BaseData({
+                ExecuteArgs.data_session: data_session,
+                ExecuteArgs.args: args,
+            }))
+        )
+
+    def __getattr__(self, method):
+        if method.startswith("_"):
+            raise AttributeError(method)
+
+        def call(data):
+            return self.invoke(method, BaseData(data))
+
+        return call
+
+
+class FragmintMeta(type):
+    def __getattr__(cls, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        def invoke(method, data):
+            spec = (
+                data[FragmintConnection.spec]
+                if FragmintConnection.spec in data
+                else data[ExecuteArgs.data_session][FragmintConnection.spec]
+            )
+            return getattr(
+                getattr(cls.connect(ConnectionSpec(spec)), name),
+                method,
+            )(data)
+
+        return _NodeMethods(invoke)
+
+
+class Fragmint(BaseService, metaclass=FragmintMeta):
+    @classmethod
+    def get_command_map(cls):
+        return {
+            "create_node": {
+                "required_args": ["d_request"],
+                "method": cls.create_node,
+                "request_type": CreateNodeRequest,
+            },
+            "list_graphs": {
+                "required_args": ["d_request"],
+                "method": cls.list_graphs,
+                "request_type": ListGraphsRequest,
+            },
+            "get_node": {
+                "required_args": ["d_request"],
+                "method": cls.get_node,
+                "request_type": GetNodeRequest,
+            },
+            "download_graph": {
+                "required_args": ["d_request"],
+                "method": cls.download_graph,
+                "request_type": DownloadGraphRequest,
+            },
+            "upload_graph": {
+                "required_args": ["d_request"],
+                "method": cls.upload_graph,
+                "request_type": UploadGraphRequest,
+            },
+            "upload_graph_file": {
+                "required_args": ["d_request"],
+                "method": cls.upload_graph_file,
+                "request_type": UploadGraphFileRequest,
+            },
+        }
+
+    @staticmethod
+    def connect(d_spec):
+        d_spec = ConnectionSpec(d_spec)
+        d_connection = FragmintConnection({
+            CachingComponent.data_session: d_spec.data_session,
+            CachingComponent.cache_path: ".fragmint-client",
+            FragmintConnection.spec: d_spec,
+        })
+        d_connection.awake()
+        return d_connection
+
+    @staticmethod
+    def invoke(d_request, command_id, data):
+        return HttpDestination.invoke(HttpInvokeRequest(
+            d_request | {
+                HttpInvokeRequest.invocation: InvokeSpec({
+                    InvokeSpec.server_alias: "local",
+                    InvokeSpec.command_id: command_id,
+                    InvokeSpec.data: data,
+                }),
+            }
+        ))
+
+    @staticmethod
+    def _upload_bytes(d_request, graph_id, relative_path, raw):
+        d_account = d_request.account
+        digest = hashlib.sha256(raw).hexdigest()
+        chunk_size = 256 * 1024
+        d_upload = UploadResult(Fragmint.invoke(
+            d_request, "register_upload", RegisterUploadArgs({
+                RegisterUploadArgs.auth_email: d_account.email,
+                RegisterUploadArgs.auth_token: d_account.token,
+                RegisterUploadArgs.graph_id: graph_id,
+                RegisterUploadArgs.relative_path: relative_path,
+                RegisterUploadArgs.file_size: len(raw),
+                RegisterUploadArgs.file_sha256: digest,
+                RegisterUploadArgs.chunk_size: chunk_size,
+            })
+        ))
+        if d_upload.status != "ok":
+            raise RuntimeError("register_upload_failed")
+        upload_id = d_upload.upload.upload_id
+        for index, offset in enumerate(range(0, len(raw), chunk_size)):
+            d_chunk = UploadResult(Fragmint.invoke(
+                d_request, "upload_chunk", UploadChunkArgs({
+                    UploadChunkArgs.auth_email: d_account.email,
+                    UploadChunkArgs.auth_token: d_account.token,
+                    UploadChunkArgs.graph_id: graph_id,
+                    UploadChunkArgs.upload_id: upload_id,
+                    UploadChunkArgs.chunk_index: index,
+                    UploadChunkArgs.chunk_b64: base64.b64encode(
+                        raw[offset:offset + chunk_size]
+                    ).decode("ascii"),
+                })
+            ))
+            if d_chunk.status != "ok":
+                raise RuntimeError("upload_chunk_failed")
+        d_final = UploadResult(Fragmint.invoke(
+            d_request, "finalize_upload", FinalizeUploadArgs({
+                FinalizeUploadArgs.auth_email: d_account.email,
+                FinalizeUploadArgs.auth_token: d_account.token,
+                FinalizeUploadArgs.graph_id: graph_id,
+                FinalizeUploadArgs.upload_id: upload_id,
+            })
+        ))
+        if d_final.status != "ok" or d_final.upload.status != "finalized":
+            raise RuntimeError("finalize_upload_failed")
+        return upload_id
+
+    @staticmethod
+    def list_graphs(d_request):
+        d_request = ListGraphsRequest(d_request)
+        if Path(d_request.host).is_dir():
+            return LocalDestination.list_graphs(d_request)
+        d_result = GraphListResult(Fragmint.invoke(
+            d_request, "list_graphs", ListGraphsArgs({
+                ListGraphsArgs.auth_email: d_request.account.email,
+                ListGraphsArgs.auth_token: d_request.account.token,
+            })
+        ))
+        if d_result.status != "ok":
+            raise RuntimeError("list_graphs_failed")
+        return [
+            GraphRecord({
+                GraphRecord.id: d_graph.graph_id,
+                GraphRecord.name: d_graph.graph_name,
+            })
+            for d_graph in d_result.graph_nodes
+            if d_graph.owner_subject == d_request.account.email.strip().lower()
+        ]
+
+    @staticmethod
+    def get_node(d_request):
+        d_request = GetNodeRequest(d_request)
+        if Path(d_request.host).is_dir():
+            return LocalDestination.get_node(d_request)
+        d_account = d_request.account
+        graph_id = "default-" + hashlib.sha256(
+            d_account.email.strip().lower().encode()
+        ).hexdigest()[:24]
+        d_result = GraphReadResult(Fragmint.invoke(
+            d_request, "graph_op", GraphOpArgs({
+                GraphOpArgs.root_path: f"<gid-{graph_id}->/",
+                GraphOpArgs.execution_graph_path: "executions/Default.json",
+                GraphOpArgs.op: "get_graph",
+                ListGraphsArgs.auth_email: d_account.email,
+                ListGraphsArgs.auth_token: d_account.token,
+            })
+        ))
+        if d_result.status != "ok":
+            raise RuntimeError("get_graph_failed")
+        if d_request.id not in d_result.result.graph:
+            raise KeyError(d_request.id)
+        d_node = GraphNodeEntry(d_result.result.graph[d_request.id])
+        return NodeDetail({
+            NodeDetail.id: d_request.id,
+            NodeDetail.name: d_node.name,
+            NodeDetail.type: d_node.clas,
+            NodeDetail.data: d_node.dependencies.set_data,
+        })
+
+    @staticmethod
+    def download_graph(d_request):
+        d_request = DownloadGraphRequest(d_request)
+        destination = Path(d_request.destination)
+        if destination.exists():
+            raise FileExistsError(destination)
+        if Path(d_request.host).is_dir():
+            return LocalDestination.download_graph(d_request)
+        d_account = d_request.account
+        deadline = time.monotonic() + 120
+        while True:
+            d_prepared = PreparedDownload(Fragmint.invoke(
+                d_request, "prepare_download", PrepareDownloadArgs({
+                    PrepareDownloadArgs.auth_email: d_account.email,
+                    PrepareDownloadArgs.auth_token: d_account.token,
+                    PrepareDownloadArgs.graph_id: d_request.id,
+                    PrepareDownloadArgs.item_id: d_request.id,
+                    PrepareDownloadArgs.row_kind: "graph",
+                })
+            ))
+            if d_prepared.status != "ok":
+                raise RuntimeError("prepare_download_failed")
+            if d_prepared.policy_reason_code != "download.prepare.cooldown":
+                ticket_id = d_prepared.ticket.ticket_id
+                break
+            if (d_prepared.retry_after_s <= 0
+                    or time.monotonic() + d_prepared.retry_after_s >= deadline):
+                raise TimeoutError("download_prepare_cooldown_timeout")
+            time.sleep(d_prepared.retry_after_s)
+
+        while True:
+            d_status = DownloadTicketResult(Fragmint.invoke(
+                d_request, "download_ticket_status", DownloadTicketStatusArgs({
+                    DownloadTicketStatusArgs.auth_email: d_account.email,
+                    DownloadTicketStatusArgs.auth_token: d_account.token,
+                    DownloadTicketStatusArgs.ticket_id: ticket_id,
+                })
+            ))
+            if d_status.status != "ok":
+                raise RuntimeError("download_ticket_status_failed")
+            if d_status.ticket.status == "ready":
+                break
+            if d_status.ticket.status not in ("queued", "building", "running"):
+                raise RuntimeError("download_ticket_failed")
+            if time.monotonic() >= deadline:
+                raise TimeoutError("download_ticket_timeout")
+            time.sleep(0.25)
+
+        d_bytes = DownloadBytesResult(Fragmint.invoke(
+            d_request, "request_download_bytes", RequestDownloadBytesArgs({
+                RequestDownloadBytesArgs.auth_email: d_account.email,
+                RequestDownloadBytesArgs.auth_token: d_account.token,
+                RequestDownloadBytesArgs.ticket_id: ticket_id,
+            })
+        ))
+        if d_bytes.status != "ok":
+            raise RuntimeError("request_download_bytes_failed")
+        raw = base64.b64decode(d_bytes.b64, validate=True)
+        digest = hashlib.sha256(raw).hexdigest()
+        if len(raw) != d_bytes.artifact_size or digest != d_bytes.artifact_sha256:
+            raise RuntimeError("download_integrity_mismatch")
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            members = archive.infolist()
+            for member in members:
+                parts = PurePosixPath(member.filename).parts
+                mode = (member.external_attr >> 16) & 0o170000
+                if (not parts or member.filename.startswith(("/", "\\"))
+                        or "\\" in member.filename
+                        or any(part in ("", ".", "..") for part in parts)
+                        or mode == stat.S_IFLNK):
+                    raise ValueError("unsafe_graph_package_path")
+            if "__graph_package_info.json" not in archive.namelist():
+                raise ValueError("graph_package_manifest_missing")
+            destination.mkdir(parents=True, exist_ok=False)
+            for member in members:
+                member_path = destination.joinpath(*PurePosixPath(member.filename).parts)
+                if member.is_dir():
+                    member_path.mkdir(parents=True, exist_ok=True)
+                else:
+                    member_path.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.open(member) as source, member_path.open("xb") as output:
+                        while chunk := source.read(1024 * 1024):
+                            output.write(chunk)
+        return GraphDownloadReceipt({
+            GraphDownloadReceipt.graph_id: d_request.id,
+            GraphDownloadReceipt.path: str(destination),
+            GraphDownloadReceipt.size: len(raw),
+            GraphDownloadReceipt.sha256: digest,
+        })
+
+    @staticmethod
+    def upload_graph(d_request):
+        d_request = UploadGraphRequest(d_request)
+        source = Path(d_request.source)
+        if not source.is_dir():
+            raise NotADirectoryError(source)
+        if source.is_symlink() or any(
+            path.is_symlink() for path in source.rglob("*")
+        ):
+            raise ValueError("graph_package_symlink")
+        if not (source / "__graph_package_info.json").is_file():
+            raise FileNotFoundError("graph_package_manifest_missing")
+        if Path(d_request.host).is_dir():
+            return LocalDestination.upload_graph(d_request)
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            for path in sorted(source.rglob("*")):
+                if path.is_file():
+                    archive.write(path, path.relative_to(source).as_posix())
+        raw = buffer.getvalue()
+        if not raw:
+            raise ValueError("empty_upload")
+        graph_id = f"graph-{uuid.uuid4().hex}"
+        d_account = d_request.account
+        d_registered = GraphRegistrationResult(Fragmint.invoke(
+            d_request, "register_graph", RegisterGraphByIdArgs({
+                RegisterGraphByIdArgs.auth_email: d_account.email,
+                RegisterGraphByIdArgs.auth_token: d_account.token,
+                RegisterGraphByIdArgs.graph_id: graph_id,
+                RegisterGraphByIdArgs.graph_name: d_request.name,
+                RegisterGraphByIdArgs.overwrite: False,
+            })
+        ))
+        if d_registered.status != "ok" or d_registered.graph_id != graph_id:
+            raise RuntimeError("register_upload_graph_failed")
+
+        upload_id = Fragmint._upload_bytes(
+            d_request, graph_id, f"uploads/{graph_id}.zip", raw,
+        )
+        d_installed = InstallResult(Fragmint.invoke(
+            d_request, "install_graph_package", InstallGraphPackageArgs({
+                InstallGraphPackageArgs.auth_email: d_account.email,
+                InstallGraphPackageArgs.auth_token: d_account.token,
+                InstallGraphPackageArgs.graph_id: graph_id,
+                InstallGraphPackageArgs.graph_name: d_request.name,
+                InstallGraphPackageArgs.package_upload_id: upload_id,
+            })
+        ))
+        if d_installed.status != "ok":
+            raise RuntimeError("install_graph_package_failed")
+        matching = [
+            d_graph for d_graph in Fragmint.list_graphs(
+                ListGraphsRequest(d_request)
+            )
+            if d_graph.id == graph_id
+        ]
+        if len(matching) != 1:
+            raise RuntimeError("installed_graph_readback_failed")
+        return matching[0]
+
+    @staticmethod
+    def upload_graph_file(d_request):
+        d_request = UploadGraphFileRequest(d_request)
+        source = Path(d_request.source)
+        if not source.is_file():
+            raise FileNotFoundError(source)
+        raw = source.read_bytes()
+        if not raw:
+            raise ValueError("empty_upload")
+        if Path(d_request.host).is_dir():
+            return LocalDestination.upload_graph_file(d_request)
+        Fragmint._upload_bytes(d_request, d_request.id, d_request.path, raw)
+        return GraphUploadReceipt({
+            GraphUploadReceipt.size: len(raw),
+            GraphUploadReceipt.sha256: hashlib.sha256(raw).hexdigest(),
+        })
+
+    @staticmethod
+    def create_node(d_request):
+        d_request = CreateNodeRequest(d_request)
+        if Path(d_request.host).is_dir():
+            return LocalDestination.create_node(d_request)
+        d_account = d_request.account
+        graph_id = "default-" + hashlib.sha256(
+            d_account.email.strip().lower().encode()
+        ).hexdigest()[:24]
+
+        d_graphs = GraphListResult(Fragmint.invoke(
+            d_request, "list_graphs", ListGraphsArgs({
+                ListGraphsArgs.auth_email: d_account.email,
+                ListGraphsArgs.auth_token: d_account.token,
+            })
+        ))
+        if d_graphs.status != "ok":
+            raise RuntimeError("list_graphs_failed")
+        matching = [
+            d_graph for d_graph in d_graphs.graph_nodes
+            if d_graph.graph_id == graph_id
+        ]
+        if matching:
+            if len(matching) != 1 or (
+                matching[0].owner_subject != d_account.email.strip().lower()
+            ):
+                raise RuntimeError("default_graph_owner_mismatch")
+        else:
+            d_registered = GraphRegistrationResult(Fragmint.invoke(
+                d_request, "register_graph", RegisterGraphByIdArgs({
+                    RegisterGraphByIdArgs.auth_email: d_account.email,
+                    RegisterGraphByIdArgs.auth_token: d_account.token,
+                    RegisterGraphByIdArgs.graph_id: graph_id,
+                    RegisterGraphByIdArgs.graph_name: "Default",
+                    RegisterGraphByIdArgs.overwrite: False,
+                })
+            ))
+            if d_registered.status != "ok" or d_registered.graph_id != graph_id:
+                raise RuntimeError("register_default_graph_failed")
+            d_added = GraphFileResult(Fragmint.invoke(
+                d_request, "add_graph", AddGraphArgs({
+                    AddGraphArgs.auth_email: d_account.email,
+                    AddGraphArgs.auth_token: d_account.token,
+                    AddGraphArgs.key: "Default_save.json",
+                    AddGraphArgs.root_path: f"<gid-{graph_id}->/",
+                    AddGraphArgs.affect_files: True,
+                })
+            ))
+            if d_added.status != "ok" or not d_added.files_created:
+                raise RuntimeError("create_default_graph_files_failed")
+
+        d_created = GraphOperationResult(Fragmint.invoke(
+            d_request, "graph_op", GraphOpArgs({
+                GraphOpArgs.root_path: f"<gid-{graph_id}->/",
+                GraphOpArgs.execution_graph_path: "executions/Default.json",
+                GraphOpArgs.op: "create_node",
+                GraphOpArgs.payload: CreateNodePayload({
+                    CreateNodePayload.clas: d_request.node.type,
+                    CreateNodePayload.name: d_request.node.name,
+                }),
+                ListGraphsArgs.auth_email: d_account.email,
+                ListGraphsArgs.auth_token: d_account.token,
+            })
+        ))
+        if d_created.status != "ok":
+            raise RuntimeError("create_node_failed")
+
+        d_edited = Fragmint.invoke(
+            d_request, "graph_op", GraphOpArgs({
+                GraphOpArgs.root_path: f"<gid-{graph_id}->/",
+                GraphOpArgs.execution_graph_path: "executions/Default.json",
+                GraphOpArgs.op: "set_fields",
+                GraphOpArgs.payload: SetFieldsPayload({
+                    SetFieldsPayload.node_id: d_created.result.node_id,
+                    SetFieldsPayload.dep_method: "set_data",
+                    SetFieldsPayload.values: d_request.node.fields,
+                }),
+                ListGraphsArgs.auth_email: d_account.email,
+                ListGraphsArgs.auth_token: d_account.token,
+            })
+        )
+        if d_edited["status"] != "ok":
+            raise RuntimeError("edit_node_failed")
+        return NodeRecord({
+            NodeRecord.id: d_created.result.node_id,
+            NodeRecord.name: d_request.node.name,
+            NodeRecord.type: d_request.node.type,
+        })
+
+
+class FragmintConnection(CachingComponent):
+    """Connection data and dynamic dispatch to static Fragmint commands."""
+
+    spec: ConnectionSpec
+
+    def select_graph(self, graph_id=None, *, project_root=None):
+        registration_root = GraphRegistry.registration_root()
+        root = project_root or self.data_session.get_root()
+        if Path(self.spec.host).is_dir():
+            if graph_id is None:
+                raise ValueError("local_graph_id_required")
+            return LocalGraphRegistry.select(
+                registration_root, self.spec.host, graph_id,
+                self.spec.account.email,
+            )
+        return HttpGraphRegistry.select(
+            registration_root, self.spec.host, self.spec.account.email, root
+        )
+
+    def bind_graph(self, graph_id, *, project_root=None):
+        registration_root = GraphRegistry.registration_root()
+        root = project_root or self.data_session.get_root()
+        if Path(self.spec.host).is_dir():
+            return LocalGraphRegistry.bind(
+                registration_root, self.spec.host, graph_id,
+                self.spec.account.email,
+            )
+        matching = [
+            graph for graph in Fragmint.list_graphs(ListGraphsRequest(self.spec))
+            if graph.id == graph_id
+        ]
+        if len(matching) != 1:
+            raise ValueError("remote_graph_not_registered_for_account")
+        return HttpGraphRegistry.bind(
+            registration_root, self.spec.host, self.spec.account.email,
+            root, graph_id,
+        )
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return _NodeMethods(
+            lambda method, data: self._invoke_node(
+                method, node_type=name, data=data
+            )
+        )
+
+    def _invoke_node(self, method, *, node_type, data):
+        supplied = data.get(ExecuteArgs.data_session, {})
+        target = NodeTarget({
+            NodeTarget.root_path: self.data_session.get_root(),
+            NodeTarget.cache_path: self.spec.cache_path,
+            NodeTarget.class_path: "",
+        } | supplied | {NodeTarget.class_name: node_type})
+        if Path(self.spec.host).is_dir():
+            if (NodeTarget.root_path in supplied
+                    and Path(target.root_path).resolve()
+                    != Path(self.spec.host).resolve()):
+                raise ValueError("local_node_override_root_mismatch")
+            graph_path = LocalGraphRegistry.default_graph_path(
+                GraphRegistry.registration_root(), self.spec.host,
+                self.spec.account.email,
+            )
+            return LocalDestination.execute_node(
+                graph_path, target, method, data[ExecuteArgs.args],
+                self.spec.execute_class_map,
+            )
+        selected = HttpGraphRegistry.select(
+            GraphRegistry.registration_root(), self.spec.host,
+            self.spec.account.email, target.root_path,
+        )
+        matches = [
+            graph for graph in Fragmint.list_graphs(ListGraphsRequest(self.spec))
+            if graph.id == selected.graph_id
+        ]
+        if len(matches) != 1:
+            raise ValueError("remote_graph_not_registered_for_account")
+        outbound = NodeTarget({
+            NodeTarget.root_path: f"<gid-{selected.graph_id}->/",
+            NodeTarget.cache_path: target.cache_path,
+            NodeTarget.class_path: target.class_path,
+            NodeTarget.class_name: node_type,
+        })
+        return Fragmint.invoke(self.spec, "execute", ExecuteArgs({
+            ExecuteArgs.data_session: outbound,
+            ExecuteArgs.name: method,
+            ExecuteArgs.args: data[ExecuteArgs.args],
+            ListGraphsArgs.auth_email: self.spec.account.email,
+            ListGraphsArgs.auth_token: self.spec.account.token,
+        }))
+
+    def get_command_map(self):
+        return CachingComponent.tCommandMap({
+            name: CachingComponent.tCommandSpec({
+                CachingComponent.tCommandSpec.required_args: [],
+                CachingComponent.tCommandSpec.method:
+                    partial(self._dispatch, command=name),
+            })
+            for name in Fragmint.get_command_map()
+        })
+
+    def _dispatch(self, payload=None, *, command):
+        registered = Fragmint.get_command_map()[command]
+        request_type = registered["request_type"]
+        request = request_type(
+            self.spec | (payload if payload is not None else {})
+        )
+        return registered["method"](request)

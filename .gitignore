@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+python/build/
+python/dist/
+# JavaScript and TypeScript
+node_modules/
+typescript/dist/
+typescript/.test-dist/
+*.tsbuildinfo
+npm-debug.log*
+# .NET
+**/bin/
+**/obj/
+*.user
+# IDE and OS
+.idea/
+.vscode/
+.DS_Store
+# local secrets and runtime data
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+.client_runtime/
+artifacts/
+coverage/

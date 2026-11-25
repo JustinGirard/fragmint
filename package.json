@@ -1,0 +1,20 @@
+{
+  "name": "fragmint-monorepo",
+  "private": true,
+  "version": "0.1.0-alpha.1",
+  "description": "Root tooling only; not a published npm package",
+  "workspaces": [
+    "typescript",
+    "javascript"
+  ],
+  "scripts": {
+    "test:js": "npm --workspace fragmint-js test",
+    "test:ts": "npm --workspace fragmint test",
+    "build:ts": "npm --workspace fragmint run build",
+    "pack:js": "npm --workspace fragmint-js run pack:check",
+    "pack:ts": "npm --workspace fragmint run pack:check"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

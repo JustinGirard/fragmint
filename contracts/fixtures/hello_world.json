@@ -1,0 +1,16 @@
+{
+  "command_id": "hello_world",
+  "request": {
+    "command_id": "hello_world",
+    "data": {
+      "name": "Fragmint"
+    }
+  },
+  "result": {
+    "message": "Hello, Fragmint!"
+  },
+  "required_params": [
+    "name"
+  ],
+  "notes": "Demonstration-only protocol fixture; production reply envelopes depend on adapter."
+}
