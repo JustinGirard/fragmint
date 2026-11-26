@@ -42,6 +42,10 @@ see [`docs/python/graph_connection_guide.md`](docs/python/graph_connection_guide
 
 ## Mandatory change procedure
 
+**Local/remote parity gate:** Every new or changed destination-dependent test
+case must exercise both real local and real remote behavior. Flag one-sided
+coverage as a critical review finding; see `docs/development.md`.
+
 1. Propose public API shape and inspect actual backend contracts before writing *new* domain methods. Maintain an honest **implemented / planned** distinction.
 2. Update the shared fixture/command definition under `contracts/` only after protocol decisions are approved. Preserve existing NodeJobs `/cmd` envelope and language-specific spellings (`server_alias`, `command_id` in Python/C#; `serverAlias`, `commandId` in JS/TS).
 3. Implement in the intended language home, update exports, examples, unit/integration tests, and README. Avoid unrelated infrastructure rewrites.

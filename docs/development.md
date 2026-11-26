@@ -4,6 +4,12 @@ Use commands relative to **repository root** unless a directory is shown. Instal
 
 ## Python (>=3.11)
 
+**Local/remote testing standard:** Every new or changed destination-dependent
+Python test case must exercise the same scenario against both real local and
+real remote destinations. Use parameterization or an explicit paired loop;
+assert the outcome for each. A local-only or remote-only case is a **critical
+review finding**, not parity evidence. Do not use a mock as either side.
+
 **Full local Python suite requires the real Node MCP import path and Replicate credentials.**
 The Replicate image test makes a real API call; its `REPLICATE_API_KEY` is in
 `/home/justin/projects/appfactory/.env`. Run from `fragmint/python` with the

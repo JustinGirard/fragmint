@@ -612,11 +612,22 @@ class FragmintConnection(CachingComponent):
             NodeTarget.cache_path: self.spec.cache_path,
             NodeTarget.class_path: "",
         } | supplied | {NodeTarget.class_name: node_type})
+        # Per-call target overrides may select a location within this
+        # connection's local context, but may not escape that context.
         if Path(self.spec.host).is_dir():
-            if (NodeTarget.root_path in supplied
-                    and Path(target.root_path).resolve()
-                    != Path(self.spec.host).resolve()):
-                raise ValueError("local_node_override_root_mismatch")
+            connection_root = Path(self.spec.host).resolve()
+            target_root = (
+                Path(target.root_path)
+                if NodeTarget.root_path in supplied else connection_root
+            )
+        else:
+            connection_root = Path(self.data_session.get_root()).resolve()
+            target_root = Path(target.root_path)
+        if not (target_root / target.cache_path).resolve().is_relative_to(
+            connection_root
+        ):
+            raise ValueError("node_target_outside_connection")
+        if Path(self.spec.host).is_dir():
             graph_path = LocalGraphRegistry.default_graph_path(
                 GraphRegistry.registration_root(), self.spec.host,
                 self.spec.account.email,
@@ -665,4 +676,13 @@ class FragmintConnection(CachingComponent):
         request = request_type(
             self.spec | (payload if payload is not None else {})
         )
+        # Request-level values may override connection defaults, but may not
+        # redirect an operation outside the connected directory or HTTP host.
+        if Path(self.spec.host).is_dir():
+            if not Path(request.host).resolve().is_relative_to(
+                Path(self.spec.host).resolve()
+            ):
+                raise ValueError("command_outside_connection")
+        elif request.host.rstrip("/") != self.spec.host.rstrip("/"):
+            raise ValueError("command_outside_connection")
         return registered["method"](request)

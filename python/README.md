@@ -1,5 +1,8 @@
 # Python package (`fragmint`)
 
+Destination-dependent tests must exercise both real local and real remote
+paths; flag one-sided cases as critical. See `../docs/development.md`.
+
 The public `FragmintClient` is a thin facade over existing NodeJobs `ClientService`, `ClientData`, transports, and validation. The Python server uses the established `CommandRegistryHost` + `BaseService` registration pattern. New Fragmint graph/domain logic belongs in this package, not NodeJobs.
 
 `Fragmint.create_account(email=..., token=...)` constructs a typed credential holder;

@@ -1,5 +1,36 @@
 # Fragmint SDK — Ergonomic Interface V2 Development Proposal
 
+**Supervisor ergonomic goal.** This guide defines the intended developer-facing interface; completion of the narrower V2 experiment does not establish completion of this goal.
+
+**Testing gate:** Every new or changed destination-dependent ergonomic test
+case must cover both real local and real remote behavior. Flag one-sided
+coverage as critical; see [`docs/development.md`](../../docs/development.md).
+
+Related task documents:
+- [Remaining ergonomic ideas and review checklist](remaining%20ergonomic%20ideas.md)
+- [Selected V2 experiment loop task](fragmint-ergonomic-v2-plan.md)
+- [Selected task execution progress](fragmint-ergonomic-v2-plan_progress.md)
+- [Plan conversion progress](fragmint-ergonomic-v2-plan_conversion_progress.md)
+- [Narrow experiment revision](experiment-revision.md)
+- Developer-facing evidence: [`test_ergonomic_usage_v2.py`](../../python/tests/test_ergonomic_usage_v2.py)
+
+## Remaining ergonomic acceptance checklist
+
+The current V2 test passes functional execution and persistence checks, but it does not demonstrate this guide's compact beginner-facing interface. The linked [remaining-gap review](remaining%20ergonomic%20ideas.md) records the same checklist and its evidence.
+
+| Guide requirement | Current V2 test | Review |
+|---|---|---|
+| Connect to a local project without session setup | Constructs `DataSession` with `f_root` and `f_unlocked` | Gap: exposes session and security configuration. |
+| Use one clear destination concept | Passes `destination` and a separate session root | Gap: path provenance and precedence are unclear; equivalence is not established. |
+| Resolve execution classes internally | Imports `field_set` and supplies a local `execute_class_map` pointing to its module file | Gap: exposes class-resolution machinery. |
+| Local use needs no supplied credentials; remote use accepts ordinary credentials | Passes `test_account.credentials` as `account=` for both | Gap: the public call requires an account object even locally. |
+| Hide default-graph selection for minimal execution | Calls `bind_default_graph_v2()` explicitly for remote execution | Gap: requires an extra graph-binding step; this does not prescribe automatic remote binding as the solution. |
+| Support straightforward name or ID node addressing | Creates a node with explicit `fields`, retains its ID, then calls `FieldSet_v2(created.id)` | Partial: ID binding works, but the minimal name-based path is not shown. |
+| Support lightweight static invocation without prior connection state | Creates a connection and passes `connection=connection` to static `FieldSet_v2` | Partial: covers the reusable-connection variant, not independent static invocation. |
+| Prove overwrite, reconnection, and durable readback in the core matrix | Each case performs one write and one saved-value check | Gap: does not cover the guide's second write, overwrite verification, or independent reconnection. |
+
+`FRAGMINT_ROOT` test isolation and the physical-persistence helper belong in test infrastructure; the developer-facing concern is the configuration and explicit binding in the public call path.
+
 ## 1. Objective
 
 Introduce a lightweight, flexible, unopinionated Python interface over the existing Fragmint SDK.

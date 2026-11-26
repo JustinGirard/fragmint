@@ -1,5 +1,9 @@
 # Fragmint Python graph client: architecture and usage
 
+Local and remote examples form a parity pair: test every new or changed
+destination-dependent behavior on both real paths, and flag one-sided tests
+as critical. See [`docs/development.md`](../development.md).
+
 This guide covers the implemented Python node-and-graph journey. It does not
 describe a `FragmintClient` object, `client.nodes`, or `client.graphs`: the
 current public operations live on `Fragmint` and its command-backed connection.

@@ -1,5 +1,9 @@
 # Python client: current methods
 
+For tests of destination-dependent client behavior, require real local and
+real remote cases together; flag one-sided coverage as critical. See
+[`docs/development.md`](../development.md).
+
 This page documents the methods currently bound by
 [`FragmintClient`](../../python/src/fragmint/client/client.py). The graph and
 node methods call a real Node MCP host through NodeJobs `/cmd`; they are not

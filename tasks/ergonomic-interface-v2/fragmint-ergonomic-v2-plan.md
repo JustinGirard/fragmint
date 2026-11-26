@@ -1,5 +1,11 @@
 # Fragmint — Ergonomic Interface V2 Experiment (selected loop task)
 
+Supervisor goal: [ergonomic interface guide](task.md). Remaining developer-facing gaps: [ergonomic review](remaining%20ergonomic%20ideas.md). This selected experiment and its [execution progress](fragmint-ergonomic-v2-plan_progress.md) remain the bounded loop record, not acceptance of the broader goal.
+
+Test-review gate: each new or changed destination-dependent case must run
+against real local and real remote targets; flag one-sided coverage as
+critical. See [`docs/development.md`](../../docs/development.md).
+
 ## Active scope and authority
 
 The owner's later **Fragmint — Ergonomic Interface V2 Experiment**

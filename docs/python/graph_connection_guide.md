@@ -1,5 +1,9 @@
 # Python graph connection: tested calls and file taxonomy
 
+Review gate: every new or changed destination-dependent test case must use
+both real local and real remote destinations. Flag one-sided coverage as
+critical; see [`docs/development.md`](../development.md).
+
 This guide describes the Python operations exercised by
 [`test_node_graph_e2e.py`](../../python/tests/test_node_graph_e2e.py) and
 [`test_graph_registries.py`](../../python/tests/test_graph_registries.py).

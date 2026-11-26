@@ -386,7 +386,7 @@ def test_both_destinations_stage4_reject_invalid_local_calls(
             original = graph_path.read_bytes()
             with pytest.raises(AttributeError, match="local_node_method_not_found"):
                 connection.FieldSet.unsupported_method(_node_call("hello"))
-            with pytest.raises(ValueError, match="local_node_override_root_mismatch"):
+            with pytest.raises(ValueError, match="node_target_outside_connection"):
                 connection.FieldSet.set_data(
                     _node_call("hello", {
                         NodeTarget.root_path: str(
@@ -474,7 +474,7 @@ def test_both_destinations_stage5_execute_selected_graph(
             }
             dprint(f"PROOF remote execute response shape: {response_shape!r}")
             assert result.get("value") == "stage5", response_shape
-            override_root = Path(host.root) / "mapped-remote-override"
+            override_root = project / "mapped-remote-override"
             override_root.mkdir()
             connection.bind_graph(graph_id, project_root=override_root)
             override = {
@@ -499,7 +499,7 @@ def test_both_destinations_stage5_execute_selected_graph(
                 )
             }
             with pytest.raises(
-                ValueError, match="remote_graph_binding_missing"
+                ValueError, match="node_target_outside_connection"
             ):
                 connection.FieldSet.set_data(
                     _node_call("rejected", unmapped)

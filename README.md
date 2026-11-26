@@ -4,6 +4,10 @@
 
 ## Project goal
 
+For Python destination-dependent tests, local and remote are a required pair;
+flag a test covering only one as a critical review finding. See
+[`docs/development.md`](docs/development.md).
+
 Build client APIs and end-to-end tests that are easy to read, use, and compare
 across Python, TypeScript, JavaScript, and C#. Keep the test journeys and
 observable behavior in parity as each language gains an implementation.

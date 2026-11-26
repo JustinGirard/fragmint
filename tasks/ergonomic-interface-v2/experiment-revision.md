@@ -1,6 +1,12 @@
 # Fragmint — Ergonomic Interface V2 Experiment: complete proposed edit (review only)
 
-This revision supersedes the *implementation scope* of `tasks/fragmint-ergonomic-v2-plan.md`; it does not alter the previously saved source draft. No SDK/test change has been applied and no test has run for this revision.
+Supervisor goal: [ergonomic interface guide](task.md). Selected loop task: [V2 experiment](fragmint-ergonomic-v2-plan.md). Remaining gaps: [ergonomic review](remaining%20ergonomic%20ideas.md).
+
+Test-review gate: every new or changed destination-dependent case must
+exercise both real local and real remote behavior; flag one-sided coverage
+as critical. See [`docs/development.md`](../../docs/development.md).
+
+This revision supersedes the *implementation scope* of `tasks/ergonomic-interface-v2/fragmint-ergonomic-v2-plan.md`; it does not alter the previously saved source draft. No SDK/test change has been applied and no test has run for this revision.
 
 ## Scope and source evidence
 

@@ -1,7 +1,9 @@
 # Conversion progress — Fragmint ergonomic V2 (separate from execution)
 
+Supervisor goal: [ergonomic interface guide](task.md). Remaining gaps: [ergonomic review](remaining%20ergonomic%20ideas.md). This record tracks plan conversion, not execution or ergonomic acceptance.
+
 Source: `/home/justin/projects/fragmint/tasks/ergonomic-interface-v2/task.md`.
-Output: `/home/justin/projects/fragmint/tasks/fragmint-ergonomic-v2-plan.md`.
+Output: `/home/justin/projects/fragmint/tasks/ergonomic-interface-v2/fragmint-ergonomic-v2-plan.md`.
 
 <Stage 1 — Gather required references>
 - Status: in progress
