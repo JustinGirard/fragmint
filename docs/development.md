@@ -4,11 +4,20 @@ Use commands relative to **repository root** unless a directory is shown. Instal
 
 ## Python (>=3.11)
 
+**Full local Python suite requires the real Node MCP import path and Replicate credentials.**
+The Replicate image test makes a real API call; its `REPLICATE_API_KEY` is in
+`/home/justin/projects/appfactory/.env`. Run from `fragmint/python` with the
+shared virtual environment and load that file into the test process using
+`dotenv run`. Plain `python -m pytest -q` does not load this file and will fail
+at collection without `PYTHONPATH`, or at the Replicate test without the key.
+Do not print the key, copy it into this repository, or replace the API call with
+a mock.
+
 ```sh
 source /home/justin/projects/venv/bin/activate
 cd python
 python -m pip install -e .
-python -m pytest -q
+PYTHONPATH=/home/justin/projects/ai_services dotenv -f /home/justin/projects/appfactory/.env run -- python -m pytest -q
 python -m fragmint.server.host --transport cli
 python -m build
 python -m twine check dist/*

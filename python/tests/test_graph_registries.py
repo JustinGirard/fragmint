@@ -9,6 +9,7 @@ import pytest
 from PIL import Image
 from ai_services.nodes import field_set
 from ai_services.nodes import replicate_node
+from nodejobs.dependencies import python_command
 
 from nodejobs.dependencies.BaseSession import DataSession
 from nodejobs.dependencies.BaseData import BaseData
@@ -18,7 +19,7 @@ from ai_services.node_mcp import ExecuteArgs, NodeTarget
 from fragmint import Fragmint
 from fragmint.client.models import (
     AccountCredentials, ConnectionSpec, CreateNodeRequest, ListGraphsRequest,
-    NodeDefinition,
+    DownloadGraphRequest, NodeDefinition,
 )
 from fragmint.client.registries import (
     GraphRegistry, HttpGraphRegistry, LocalGraphRegistry,
@@ -510,64 +511,158 @@ def test_both_destinations_stage5_execute_selected_graph(
         assert connection.data_session.get_root() == original_session_root
 
 
-def test_local_replicate_node_generates_image(
+def test_both_destinations_python_command_concatenates_inline_code(
     host, test_account, monkeypatch
 ):
     root = Path(host.root)
     monkeypatch.setenv("FRAGMINT_ROOT", str(root / "fragmint_root"))
-    destination = root / "replicate-project"
-    destination.mkdir()
     account = AccountCredentials({
         AccountCredentials.email: test_account.email,
         AccountCredentials.token: test_account.token,
     })
-    created = Fragmint.create_node(CreateNodeRequest({
-        CreateNodeRequest.host: str(destination),
-        CreateNodeRequest.account: account,
-        CreateNodeRequest.node: NodeDefinition({
-            NodeDefinition.type: "ReplicateCachingComponent",
-            NodeDefinition.name: "Generated Image",
-            NodeDefinition.fields: {},
-        }),
-    }))
-    connection = _connection(
-        destination, account, root / "replicate-session",
-        cache_path=created.id,
-    )
-    connection.spec.execute_class_map = {
-        "ReplicateCachingComponent": str(
-            Path(replicate_node.__file__).resolve()
-        ),
-    }
-    result = connection.ReplicateCachingComponent.run_prediction(BaseData({
-        ExecuteArgs.args: {
-            "query": {
-                "prompt": "A small watercolor lighthouse beside a calm sea",
-            },
-            "call_params": {
-                "model_name": "black-forest-labs/flux-schnell",
-                "overwrite": True,
-            },
-        },
-    }))
-    assert isinstance(result["Output"], list)
-    assert len(result["Output"]) == 1
-    image_path = Path(result["Output"][0]).resolve()
-    assert image_path.is_relative_to(root.resolve())
-    assert image_path.is_file()
-    assert image_path.stat().st_size > 0
-    with Image.open(image_path) as image:
-        image.verify()
+    for name, destination in (
+        ("local", root / "python-command-project"),
+        ("remote", host.url),
+    ):
+        if name == "local":
+            destination.mkdir()
+        created = Fragmint.create_node(CreateNodeRequest({
+            CreateNodeRequest.host: str(destination),
+            CreateNodeRequest.account: account,
+            CreateNodeRequest.node: NodeDefinition({
+                NodeDefinition.type: "PythonCommand",
+                NodeDefinition.name: "Hello concatenation",
+                NodeDefinition.fields: {"job_id": "hello_concat"},
+            }),
+        }))
+        graphs = Fragmint.list_graphs(ListGraphsRequest({
+            ListGraphsRequest.host: str(destination),
+            ListGraphsRequest.account: account,
+        }))
+        matching = [graph for graph in graphs if graph.name == "Default"]
+        assert len(matching) == 1
+        graph_id = matching[0].id
+        project = root / f"{name}-python-command-session"
+        project.mkdir()
+        connection = _connection(
+            destination, account, project, cache_path=created.id
+        )
+        connection.spec.execute_class_map = {
+            "PythonCommand": str(Path(python_command.__file__).resolve()),
+        }
+        if name == "remote":
+            connection.bind_graph(graph_id)
 
-    graph_path = LocalGraphRegistry.default_graph_path(
-        root / "fragmint_root", destination, account.email
-    )
-    saved = json.loads(graph_path.read_text(encoding="utf-8"))
-    assert saved[created.id]["dependencies"]["run_prediction"] == result
-    dprint(
-        f"PROOF real Replicate image persisted: "
-        f"node_id={created.id!r} image_path={str(image_path)!r}"
-    )
+        result = connection.PythonCommand.run_command(BaseData({
+            ExecuteArgs.args: {
+                "script": (
+                    "def main(**kwargs):\n"
+                    "    return {'message': kwargs['left'] + kwargs['right']}\n"
+                ),
+                "job_id": "hello_concat",
+                "left": "Hello, ",
+                "right": "world!",
+            },
+        }))
+        assert result == {"message": "Hello, world!"}
+
+        downloaded = connection.run(__command=["download_graph"], payload={
+            DownloadGraphRequest.id: graph_id,
+            DownloadGraphRequest.destination: str(project / "downloaded-graph"),
+        })
+        graph_path = Path(downloaded.path) / "executions" / "Default.json"
+        saved = json.loads(graph_path.read_text(encoding="utf-8"))
+        assert saved[created.id]["clas"] == "PythonCommand"
+        assert saved[created.id]["name"] == "Hello concatenation"
+        dprint(
+            f"PROOF inline PythonCommand: destination={name!r} "
+            f"node_id={created.id!r} result={result!r}"
+        )
+
+
+def test_both_destinations_replicate_node_generates_image(
+    host, test_account, monkeypatch
+):
+    root = Path(host.root)
+    monkeypatch.setenv("FRAGMINT_ROOT", str(root / "fragmint_root"))
+    account = AccountCredentials({
+        AccountCredentials.email: test_account.email,
+        AccountCredentials.token: test_account.token,
+    })
+    for name, destination in (
+        ("local", root / "replicate-project"),
+        ("remote", host.url),
+    ):
+        if name == "local":
+            destination.mkdir()
+        created = Fragmint.create_node(CreateNodeRequest({
+            CreateNodeRequest.host: str(destination),
+            CreateNodeRequest.account: account,
+            CreateNodeRequest.node: NodeDefinition({
+                NodeDefinition.type: "ReplicateCachingComponent",
+                NodeDefinition.name: "Generated Image",
+                NodeDefinition.fields: {"job_id": "replicate_image"},
+            }),
+        }))
+        project = root / f"{name}-replicate-session"
+        project.mkdir()
+        connection = _connection(
+            destination, account, project, cache_path=created.id,
+        )
+        connection.spec.execute_class_map = {
+            "ReplicateCachingComponent": str(
+                Path(replicate_node.__file__).resolve()
+            ),
+        }
+        if name == "remote":
+            graphs = Fragmint.list_graphs(ListGraphsRequest({
+                ListGraphsRequest.host: str(destination),
+                ListGraphsRequest.account: account,
+            }))
+            matching = [graph for graph in graphs if graph.name == "Default"]
+            assert len(matching) == 1
+            connection.bind_graph(matching[0].id)
+        result = connection.ReplicateCachingComponent.run_prediction(BaseData({
+            ExecuteArgs.args: {
+                "query": {
+                    "prompt": "A small watercolor lighthouse beside a calm sea",
+                },
+                "call_params": {
+                    "model_name": "black-forest-labs/flux-schnell",
+                    "overwrite": True,
+                },
+            },
+        }))
+        assert isinstance(result["Output"], list)
+        assert len(result["Output"]) == 1
+        if name == "remote":
+            reference = Path(result["Output"][0])
+            assert reference.is_absolute()
+            assert reference.parts[1] == created.id
+            downloaded = connection.run(__command=["download_graph"], payload={
+                DownloadGraphRequest.id: matching[0].id,
+                DownloadGraphRequest.destination: str(project / "replicate-graph"),
+            })
+            image_path = (Path(downloaded.path) / reference.relative_to("/")).resolve()
+            assert image_path.is_relative_to(Path(downloaded.path).resolve())
+        else:
+            image_path = Path(result["Output"][0]).resolve()
+            assert image_path.is_relative_to(root.resolve())
+        assert image_path.is_file()
+        assert image_path.stat().st_size > 0
+        with Image.open(image_path) as image:
+            image.verify()
+
+        if name == "local":
+            graph_path = LocalGraphRegistry.default_graph_path(
+                root / "fragmint_root", destination, account.email
+            )
+            saved = json.loads(graph_path.read_text(encoding="utf-8"))
+            assert saved[created.id]["dependencies"]["run_prediction"] == result
+        dprint(
+            f"PROOF real Replicate image: destination={name!r} "
+            f"node_id={created.id!r} image_path={str(image_path)!r}"
+        )
 
 
 if __name__ == "__main__":

@@ -37,9 +37,13 @@ The cross-language demonstrator is `hello_world({name: "Fragmint"}) → {"messag
 
 **Python** (Python 3.11+, from `python/`):
 
+For the full local suite, activate `/home/justin/projects/venv` first; the
+test command needs the local Node MCP import path and the real Replicate key
+from `/home/justin/projects/appfactory/.env` (see `docs/development.md`).
+
 ```sh
 python -m pip install -e '.[dev]'
-python -m pytest -q
+PYTHONPATH=/home/justin/projects/ai_services dotenv -f /home/justin/projects/appfactory/.env run -- python -m pytest -q
 python -m fragmint.server.host --transport cli
 # If NodeJobs + ThinHost host imports work:
 python -m fragmint.server.host --transport http

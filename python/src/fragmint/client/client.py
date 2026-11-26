@@ -124,13 +124,16 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
 
     @staticmethod
     def invoke(d_request, command_id, data):
+        invocation = InvokeSpec({
+            InvokeSpec.server_alias: "local",
+            InvokeSpec.command_id: command_id,
+            InvokeSpec.data: data,
+        })
+        if command_id == "execute":
+            invocation.timeout_s = 120.0
         return HttpDestination.invoke(HttpInvokeRequest(
             d_request | {
-                HttpInvokeRequest.invocation: InvokeSpec({
-                    InvokeSpec.server_alias: "local",
-                    InvokeSpec.command_id: command_id,
-                    InvokeSpec.data: data,
-                }),
+                HttpInvokeRequest.invocation: invocation,
             }
         ))
 
@@ -489,10 +492,27 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
         })
 
 
+class _GraphOps:
+    def __init__(self, dispatch):
+        self._dispatch = dispatch
+
+    def __getattr__(self, name):
+        if name.startswith("_") or name not in Fragmint.get_command_map():
+            raise AttributeError(name)
+        return partial(self._dispatch, command=name)
+
+    def __dir__(self):
+        return sorted(set(super().__dir__()) | Fragmint.get_command_map().keys())
+
+
 class FragmintConnection(CachingComponent):
     """Connection data and dynamic dispatch to static Fragmint commands."""
 
     spec: ConnectionSpec
+
+    @property
+    def graph_ops(self):
+        return _GraphOps(self._dispatch)
 
     def select_graph(self, graph_id=None, *, project_root=None):
         registration_root = GraphRegistry.registration_root()

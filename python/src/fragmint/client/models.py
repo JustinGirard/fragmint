@@ -1,3 +1,5 @@
+import uuid
+
 from clients.python.client_data import InvokeSpec
 from nodejobs.dependencies.BaseData import BaseData
 from nodejobs.dependencies.BaseSession import DataSession
@@ -18,6 +20,12 @@ class NodeDefinition(BaseData):
     type: str
     name: str
     fields: dict
+
+    def do_pre_process(self, in_dict):
+        data = BaseData(in_dict)
+        if type(self).name not in data:
+            data[type(self).name] = f"nd_{uuid.uuid4().hex[:8]}"
+        return data
 
 
 class CreateNodeRequest(BaseData):

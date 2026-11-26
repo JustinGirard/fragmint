@@ -9,12 +9,16 @@ server, so this connection alone does not authenticate requests.
 
 ```sh
 python -m pip install -e '.[dev]'
-python -m pytest -q
+PYTHONPATH=/home/justin/projects/ai_services dotenv -f /home/justin/projects/appfactory/.env run -- python -m pytest -q
 python -m fragmint.server.host --transport cli
 python -m fragmint.server.host --transport http  # separate terminal
 python examples/hello_client.py
 python -m build
 ```
+
+For the full local suite, activate `/home/justin/projects/venv` first. The
+`dotenv` command loads the real `REPLICATE_API_KEY` from AppFactory's `.env`;
+`PYTHONPATH` exposes the local Node MCP host. See `../docs/development.md`.
 
 CLI demonstration prints `{'message': 'Hello, Fragmint!'}`. HTTP server uses `/cmd` (loopback only) and delegates to the same command. Authentication is not implemented.
 

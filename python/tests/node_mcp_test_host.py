@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ai_services import node_mcp
+from ai_services.nodes import replicate_node
 from ai_services.nodes.auth_user_directory import AuthUserDirectory
 from clients.python.client_auth import ClientAuth
 from clients.python.client_data import (
@@ -19,6 +20,7 @@ from clients.python.client_data import (
 from clients.python.client_service import ClientService
 from fragmint.client.models import AccountCredentials
 from nodejobs.dependencies.BaseSession import DataSession
+from nodejobs.dependencies import python_command
 
 
 def start_test_host(root: Path):
@@ -46,6 +48,10 @@ def start_test_host(root: Path):
         node_mcp.NodeMcpServer.tHostSpec.execute_class_map: {
             "FieldSet": str(
                 Path(node_mcp.__file__).parent / "nodes" / "field_set.py"
+            ),
+            "PythonCommand": str(Path(python_command.__file__).resolve()),
+            "ReplicateCachingComponent": str(
+                Path(replicate_node.__file__).resolve()
             ),
         },
     })
@@ -114,6 +120,8 @@ def register_test_account(root: str):
         "graph_op", "graph_op_create_node", "graph_op_set_fields",
         "graph_op_get_graph",
         "execute", "execute_fieldset_set_data",
+        "execute_pythoncommand_run_command",
+        "execute_replicatecachingcomponent_run_prediction",
         "fs", "fs_list", "fs_read_bytes",
         "prepare_download", "download_ticket_status",
         "request_download_bytes", "register_upload", "upload_chunk",
