@@ -31,7 +31,7 @@ from .models import (
     GraphNodeEntry, GraphOperationResult, GraphReadResult, GraphRecord,
     GraphRegistrationResult, GraphUploadReceipt, GetNodeRequest, HttpInvokeRequest,
     ListGraphsRequest, NodeDetail, NodeRecord, PreparedDownload, InstallResult,
-    UploadGraphFileRequest, UploadGraphRequest, UploadResult,
+    NodeDefinition, UploadGraphFileRequest, UploadGraphRequest, UploadResult,
 )
 
 
@@ -61,6 +61,16 @@ class FragmintMeta(type):
     def __getattr__(cls, name):
         if name.startswith("_"):
             raise AttributeError(name)
+        if name.endswith("_v2"):
+            node_type = name[:-3]
+
+            def bind(node_id, *, connection):
+                if not isinstance(connection, FragmintConnection):
+                    raise TypeError("connection_must_be_fragmint_connection")
+                return connection._bind_node_v2(node_type, node_id)
+
+            return bind
+
         def invoke(method, data):
             spec = (
                 data[FragmintConnection.spec]
@@ -113,6 +123,10 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
 
     @staticmethod
     def connect(d_spec):
+        return Fragmint._connect_spec(ConnectionSpec(d_spec))
+
+    @staticmethod
+    def _connect_spec(d_spec):
         d_spec = ConnectionSpec(d_spec)
         d_connection = FragmintConnection({
             CachingComponent.data_session: d_spec.data_session,
@@ -121,6 +135,15 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
         })
         d_connection.awake()
         return d_connection
+
+    @staticmethod
+    def connect_v2(host, *, account, data_session, execute_class_map=None):
+        return Fragmint._connect_spec(ConnectionSpec({
+            ConnectionSpec.host: str(host),
+            ConnectionSpec.account: account,
+            ConnectionSpec.data_session: data_session,
+            ConnectionSpec.execute_class_map: execute_class_map,
+        }))
 
     @staticmethod
     def invoke(d_request, command_id, data):
@@ -529,6 +552,9 @@ class FragmintConnection(CachingComponent):
         )
 
     def bind_graph(self, graph_id, *, project_root=None):
+        return self._bind_graph(graph_id, project_root=project_root)
+
+    def _bind_graph(self, graph_id, *, project_root=None):
         registration_root = GraphRegistry.registration_root()
         root = project_root or self.data_session.get_root()
         if Path(self.spec.host).is_dir():
@@ -547,9 +573,32 @@ class FragmintConnection(CachingComponent):
             root, graph_id,
         )
 
+    def create_node_v2(self, node_type, *, name, fields):
+        return self.graph_ops.create_node({
+            CreateNodeRequest.node: NodeDefinition({
+                NodeDefinition.type: node_type,
+                NodeDefinition.name: name,
+                NodeDefinition.fields: fields,
+            }),
+        })
+
+    def bind_default_graph_v2(self):
+        graphs = self.graph_ops.list_graphs()
+        matching = [graph for graph in graphs if graph.name == "Default"]
+        if len(matching) != 1:
+            raise ValueError("default_graph_not_unique")
+        return self._bind_graph(matching[0].id)
+
+    def _bind_node_v2(self, node_type, node_id):
+        if not isinstance(node_id, str) or not node_id:
+            raise ValueError("node_id_required")
+        return getattr(self, node_type)(BaseData({NodeTarget.cache_path: node_id}))
+
     def __getattr__(self, name):
         if name.startswith("_"):
             raise AttributeError(name)
+        if name.endswith("_v2"):
+            return partial(self._bind_node_v2, name[:-3])
         return _NodeMethods(
             lambda method, data: self._invoke_node(
                 method, node_type=name, data=data

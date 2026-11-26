@@ -370,6 +370,11 @@ class LocalDestination(BaseService):
             if (d_root / ".fragmint-index").is_dir():
                 LocalDestination._migrate_legacy(d_root)
             else:
+                for ancestor in d_root.resolve().parents:
+                    if (
+                        ancestor / "fragmint" / "graph_index" / "graphs.json"
+                    ).is_file():
+                        raise ValueError("nested_local_project_registry")
                 d_index.save_cache_path("graphs.json", {})
         d_index, d_rows = LocalDestination._index(d_root)
         if d_graph_id not in d_rows:
