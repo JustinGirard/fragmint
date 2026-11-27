@@ -36,7 +36,7 @@ def test_connection_rejects_outside_command_and_node_targets(
         else host.url.rstrip("/") + "/outside"
     )
     connection = Fragmint.connect_v2(
-        destination,
+        None if destination_kind == "local" else destination,
         account=test_account.credentials,
         data_session=DataSession({
             DataSession.f_root: str(project),

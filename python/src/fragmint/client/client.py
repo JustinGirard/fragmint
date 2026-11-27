@@ -7,6 +7,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 import stat
 import time
+from urllib.parse import urlsplit
 import uuid
 import zipfile
 
@@ -26,7 +27,7 @@ from nodejobs.dependencies.CachingComponent import CachingComponent
 from .destinations import HttpDestination, LocalDestination
 from .registries import GraphRegistry, HttpGraphRegistry, LocalGraphRegistry
 from .models import (
-    ConnectionSpec, CreateNodeRequest, DownloadBytesResult, DownloadGraphRequest,
+    AccountCredentials, ConnectionSpec, CreateNodeRequest, DownloadBytesResult, DownloadGraphRequest,
     DownloadTicketResult, GraphDownloadReceipt, GraphFileResult, GraphListResult,
     GraphNodeEntry, GraphOperationResult, GraphReadResult, GraphRecord,
     GraphRegistrationResult, GraphUploadReceipt, GetNodeRequest, HttpInvokeRequest,
@@ -36,15 +37,17 @@ from .models import (
 
 
 class _NodeMethods:
-    def __init__(self, invoke):
+    def __init__(self, invoke, *, resolve_name=False):
         self.invoke = invoke
+        self.resolve_name = resolve_name
 
     def __call__(self, data_session):
         return _NodeMethods(
-            lambda method, args: self.invoke(method, BaseData({
+            lambda method, args, **kwargs: self.invoke(method, BaseData({
                 ExecuteArgs.data_session: data_session,
                 ExecuteArgs.args: args,
-            }))
+            }), **kwargs),
+            resolve_name=self.resolve_name,
         )
 
     def __getattr__(self, method):
@@ -52,6 +55,8 @@ class _NodeMethods:
             raise AttributeError(method)
 
         def call(data):
+            if self.resolve_name:
+                return self.invoke(method, BaseData(data), resolve_name=True)
             return self.invoke(method, BaseData(data))
 
         return call
@@ -64,14 +69,18 @@ class FragmintMeta(type):
         if name.endswith("_v2"):
             node_type = name[:-3]
 
-            def bind(node_id, *, connection):
+            def bind(cache_path, *, connection):
                 if not isinstance(connection, FragmintConnection):
                     raise TypeError("connection_must_be_fragmint_connection")
-                return connection._bind_node_v2(node_type, node_id)
+                return connection._bind_node_v2(node_type, cache_path)
 
             return bind
 
         def invoke(method, data):
+            if (FragmintConnection.spec in data
+                    and isinstance(data.get(ExecuteArgs.data_session), dict)
+                    and FragmintConnection.spec in data[ExecuteArgs.data_session]):
+                raise ValueError("duplicate_static_connection_spec")
             spec = (
                 data[FragmintConnection.spec]
                 if FragmintConnection.spec in data
@@ -86,6 +95,11 @@ class FragmintMeta(type):
 
 
 class Fragmint(BaseService, metaclass=FragmintMeta):
+    @staticmethod
+    def _reject_local_host(host):
+        if host is not None and urlsplit(host).scheme != "http":
+            raise ValueError("local_host_not_allowed")
+
     @classmethod
     def get_command_map(cls):
         return {
@@ -128,6 +142,7 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
     @staticmethod
     def _connect_spec(d_spec):
         d_spec = ConnectionSpec(d_spec)
+        Fragmint._reject_local_host(d_spec.host)
         d_connection = FragmintConnection({
             CachingComponent.data_session: d_spec.data_session,
             CachingComponent.cache_path: ".fragmint-client",
@@ -137,9 +152,30 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
         return d_connection
 
     @staticmethod
-    def connect_v2(host, *, account, data_session, execute_class_map=None):
+    def connect_v2(
+        host=None, *, root_path=None, email=None, token=None, account=None,
+        data_session=None, execute_class_map=None,
+    ):
+        if root_path is not None and data_session is not None:
+            raise ValueError("duplicate_connection_context")
+        if root_path is not None:
+            data_session = DataSession({
+                DataSession.f_root: str(root_path),
+                DataSession.f_unlocked: True,
+            })
+        if data_session is None:
+            raise ValueError("connection_target_required")
+        if account is not None and (email is not None or token is not None):
+            raise ValueError("duplicate_account_credentials")
+        if account is None:
+            if email is None or token is None:
+                raise ValueError("account_credentials_required")
+            account = AccountCredentials({
+                AccountCredentials.email: email,
+                AccountCredentials.token: token,
+            })
         return Fragmint._connect_spec(ConnectionSpec({
-            ConnectionSpec.host: str(host),
+            ConnectionSpec.host: str(host) if host is not None else None,
             ConnectionSpec.account: account,
             ConnectionSpec.data_session: data_session,
             ConnectionSpec.execute_class_map: execute_class_map,
@@ -209,7 +245,8 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
     @staticmethod
     def list_graphs(d_request):
         d_request = ListGraphsRequest(d_request)
-        if Path(d_request.host).is_dir():
+        Fragmint._reject_local_host(d_request.host)
+        if d_request.host is None:
             return LocalDestination.list_graphs(d_request)
         d_result = GraphListResult(Fragmint.invoke(
             d_request, "list_graphs", ListGraphsArgs({
@@ -229,14 +266,8 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
         ]
 
     @staticmethod
-    def get_node(d_request):
-        d_request = GetNodeRequest(d_request)
-        if Path(d_request.host).is_dir():
-            return LocalDestination.get_node(d_request)
+    def _read_graph(d_request, graph_id):
         d_account = d_request.account
-        graph_id = "default-" + hashlib.sha256(
-            d_account.email.strip().lower().encode()
-        ).hexdigest()[:24]
         d_result = GraphReadResult(Fragmint.invoke(
             d_request, "graph_op", GraphOpArgs({
                 GraphOpArgs.root_path: f"<gid-{graph_id}->/",
@@ -248,9 +279,22 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
         ))
         if d_result.status != "ok":
             raise RuntimeError("get_graph_failed")
-        if d_request.id not in d_result.result.graph:
+        return d_result.result.graph
+
+    @staticmethod
+    def get_node(d_request):
+        d_request = GetNodeRequest(d_request)
+        Fragmint._reject_local_host(d_request.host)
+        if d_request.host is None:
+            return LocalDestination.get_node(d_request)
+        d_account = d_request.account
+        graph_id = "default-" + hashlib.sha256(
+            d_account.email.strip().lower().encode()
+        ).hexdigest()[:24]
+        graph = Fragmint._read_graph(d_request, graph_id)
+        if d_request.id not in graph:
             raise KeyError(d_request.id)
-        d_node = GraphNodeEntry(d_result.result.graph[d_request.id])
+        d_node = GraphNodeEntry(graph[d_request.id])
         return NodeDetail({
             NodeDetail.id: d_request.id,
             NodeDetail.name: d_node.name,
@@ -261,10 +305,11 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
     @staticmethod
     def download_graph(d_request):
         d_request = DownloadGraphRequest(d_request)
+        Fragmint._reject_local_host(d_request.host)
         destination = Path(d_request.destination)
         if destination.exists():
             raise FileExistsError(destination)
-        if Path(d_request.host).is_dir():
+        if d_request.host is None:
             return LocalDestination.download_graph(d_request)
         d_account = d_request.account
         deadline = time.monotonic() + 120
@@ -351,6 +396,7 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
     @staticmethod
     def upload_graph(d_request):
         d_request = UploadGraphRequest(d_request)
+        Fragmint._reject_local_host(d_request.host)
         source = Path(d_request.source)
         if not source.is_dir():
             raise NotADirectoryError(source)
@@ -360,7 +406,7 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
             raise ValueError("graph_package_symlink")
         if not (source / "__graph_package_info.json").is_file():
             raise FileNotFoundError("graph_package_manifest_missing")
-        if Path(d_request.host).is_dir():
+        if d_request.host is None:
             return LocalDestination.upload_graph(d_request)
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -411,13 +457,14 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
     @staticmethod
     def upload_graph_file(d_request):
         d_request = UploadGraphFileRequest(d_request)
+        Fragmint._reject_local_host(d_request.host)
         source = Path(d_request.source)
         if not source.is_file():
             raise FileNotFoundError(source)
         raw = source.read_bytes()
         if not raw:
             raise ValueError("empty_upload")
-        if Path(d_request.host).is_dir():
+        if d_request.host is None:
             return LocalDestination.upload_graph_file(d_request)
         Fragmint._upload_bytes(d_request, d_request.id, d_request.path, raw)
         return GraphUploadReceipt({
@@ -428,7 +475,8 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
     @staticmethod
     def create_node(d_request):
         d_request = CreateNodeRequest(d_request)
-        if Path(d_request.host).is_dir():
+        Fragmint._reject_local_host(d_request.host)
+        if d_request.host is None:
             return LocalDestination.create_node(d_request)
         d_account = d_request.account
         graph_id = "default-" + hashlib.sha256(
@@ -540,11 +588,11 @@ class FragmintConnection(CachingComponent):
     def select_graph(self, graph_id=None, *, project_root=None):
         registration_root = GraphRegistry.registration_root()
         root = project_root or self.data_session.get_root()
-        if Path(self.spec.host).is_dir():
+        if self.spec.host is None:
             if graph_id is None:
                 raise ValueError("local_graph_id_required")
             return LocalGraphRegistry.select(
-                registration_root, self.spec.host, graph_id,
+                registration_root, self.data_session.get_root(), graph_id,
                 self.spec.account.email,
             )
         return HttpGraphRegistry.select(
@@ -557,9 +605,9 @@ class FragmintConnection(CachingComponent):
     def _bind_graph(self, graph_id, *, project_root=None):
         registration_root = GraphRegistry.registration_root()
         root = project_root or self.data_session.get_root()
-        if Path(self.spec.host).is_dir():
+        if self.spec.host is None:
             return LocalGraphRegistry.bind(
-                registration_root, self.spec.host, graph_id,
+                registration_root, self.data_session.get_root(), graph_id,
                 self.spec.account.email,
             )
         matching = [
@@ -583,16 +631,45 @@ class FragmintConnection(CachingComponent):
         })
 
     def bind_default_graph_v2(self):
+        raise ValueError("redundant_public_default_graph_binding")
         graphs = self.graph_ops.list_graphs()
         matching = [graph for graph in graphs if graph.name == "Default"]
         if len(matching) != 1:
             raise ValueError("default_graph_not_unique")
         return self._bind_graph(matching[0].id)
 
-    def _bind_node_v2(self, node_type, node_id):
-        if not isinstance(node_id, str) or not node_id:
-            raise ValueError("node_id_required")
-        return getattr(self, node_type)(BaseData({NodeTarget.cache_path: node_id}))
+    def _select_remote_graph(self, root_path):
+        try:
+            selected = HttpGraphRegistry.select(
+                GraphRegistry.registration_root(), self.spec.host,
+                self.spec.account.email, root_path,
+            )
+        except ValueError as exc:
+            if str(exc) != "remote_graph_binding_missing":
+                raise
+            defaults = [
+                graph for graph in Fragmint.list_graphs(ListGraphsRequest(self.spec))
+                if graph.name == "Default"
+            ]
+            if len(defaults) != 1:
+                raise ValueError("default_graph_not_unique") from exc
+            selected = self._bind_graph(defaults[0].id, project_root=root_path)
+        matches = [
+            graph for graph in Fragmint.list_graphs(ListGraphsRequest(self.spec))
+            if graph.id == selected.graph_id
+        ]
+        if len(matches) != 1:
+            raise ValueError("remote_graph_not_registered_for_account")
+        return selected
+
+    def _bind_node_v2(self, node_type, cache_path):
+        if not isinstance(cache_path, str) or not cache_path:
+            raise ValueError("cache_path_required")
+        bound = getattr(self, node_type)(
+            BaseData({NodeTarget.cache_path: cache_path})
+        )
+        bound.resolve_name = True
+        return bound
 
     def __getattr__(self, name):
         if name.startswith("_"):
@@ -600,12 +677,12 @@ class FragmintConnection(CachingComponent):
         if name.endswith("_v2"):
             return partial(self._bind_node_v2, name[:-3])
         return _NodeMethods(
-            lambda method, data: self._invoke_node(
-                method, node_type=name, data=data
+            lambda method, data, *, resolve_name=False: self._invoke_node(
+                method, node_type=name, data=data, resolve_name=resolve_name
             )
         )
 
-    def _invoke_node(self, method, *, node_type, data):
+    def _invoke_node(self, method, *, node_type, data, resolve_name=False):
         supplied = data.get(ExecuteArgs.data_session, {})
         target = NodeTarget({
             NodeTarget.root_path: self.data_session.get_root(),
@@ -614,8 +691,8 @@ class FragmintConnection(CachingComponent):
         } | supplied | {NodeTarget.class_name: node_type})
         # Per-call target overrides may select a location within this
         # connection's local context, but may not escape that context.
-        if Path(self.spec.host).is_dir():
-            connection_root = Path(self.spec.host).resolve()
+        if self.spec.host is None:
+            connection_root = Path(self.data_session.get_root()).resolve()
             target_root = (
                 Path(target.root_path)
                 if NodeTarget.root_path in supplied else connection_root
@@ -627,25 +704,36 @@ class FragmintConnection(CachingComponent):
             connection_root
         ):
             raise ValueError("node_target_outside_connection")
-        if Path(self.spec.host).is_dir():
+        if self.spec.host is None:
             graph_path = LocalGraphRegistry.default_graph_path(
-                GraphRegistry.registration_root(), self.spec.host,
+                GraphRegistry.registration_root(), self.data_session.get_root(),
                 self.spec.account.email,
             )
+            if resolve_name:
+                resolved = NodeRecord.resolve_cache_path(
+                    LocalDestination.read_graph(graph_path), node_type,
+                    target.cache_path,
+                )
+                target = NodeTarget(target | {NodeTarget.cache_path: resolved})
+                if not (target_root / target.cache_path).resolve().is_relative_to(
+                    connection_root
+                ):
+                    raise ValueError("node_target_outside_connection")
             return LocalDestination.execute_node(
                 graph_path, target, method, data[ExecuteArgs.args],
                 self.spec.execute_class_map,
             )
-        selected = HttpGraphRegistry.select(
-            GraphRegistry.registration_root(), self.spec.host,
-            self.spec.account.email, target.root_path,
-        )
-        matches = [
-            graph for graph in Fragmint.list_graphs(ListGraphsRequest(self.spec))
-            if graph.id == selected.graph_id
-        ]
-        if len(matches) != 1:
-            raise ValueError("remote_graph_not_registered_for_account")
+        selected = self._select_remote_graph(target.root_path)
+        if resolve_name:
+            resolved = NodeRecord.resolve_cache_path(
+                Fragmint._read_graph(self.spec, selected.graph_id),
+                node_type, target.cache_path,
+            )
+            target = NodeTarget(target | {NodeTarget.cache_path: resolved})
+            if not (target_root / target.cache_path).resolve().is_relative_to(
+                connection_root
+            ):
+                raise ValueError("node_target_outside_connection")
         outbound = NodeTarget({
             NodeTarget.root_path: f"<gid-{selected.graph_id}->/",
             NodeTarget.cache_path: target.cache_path,
@@ -673,15 +761,18 @@ class FragmintConnection(CachingComponent):
     def _dispatch(self, payload=None, *, command):
         registered = Fragmint.get_command_map()[command]
         request_type = registered["request_type"]
+        if payload is not None and ConnectionSpec.account in payload:
+            raise ValueError("duplicate_connection_account")
         request = request_type(
             self.spec | (payload if payload is not None else {})
         )
         # Request-level values may override connection defaults, but may not
         # redirect an operation outside the connected directory or HTTP host.
-        if Path(self.spec.host).is_dir():
-            if not Path(request.host).resolve().is_relative_to(
-                Path(self.spec.host).resolve()
-            ):
+        if self.spec.host is None:
+            if (request.host is not None
+                    or request.data_session is None
+                    or not Path(request.data_session.get_root()).resolve()
+                    .is_relative_to(Path(self.data_session.get_root()).resolve())):
                 raise ValueError("command_outside_connection")
         elif request.host.rstrip("/") != self.spec.host.rstrip("/"):
             raise ValueError("command_outside_connection")

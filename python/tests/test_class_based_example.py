@@ -27,7 +27,9 @@ def dprint(*args, **kwargs):
         print(*args, **kwargs)
 
 
-def test_class_based_fieldset_python_and_image(host, test_account, monkeypatch):
+def test_class_based_fieldset_python_and_image(
+    host, test_account, monkeypatch, repository_integrity
+):
     root = Path(host.root)
     monkeypatch.setenv("FRAGMINT_ROOT", str(root / "fragmint_root"))
     account = AccountCredentials({
@@ -47,7 +49,11 @@ def test_class_based_fieldset_python_and_image(host, test_account, monkeypatch):
 
         nodes = {
             node_type: Fragmint.create_node(CreateNodeRequest({
-                CreateNodeRequest.host: str(destination),
+                CreateNodeRequest.host: None if name == "local" else str(destination),
+                CreateNodeRequest.data_session: (
+                    DataSession({DataSession.f_root: str(destination), DataSession.f_unlocked: True})
+                    if name == "local" else None
+                ),
                 CreateNodeRequest.account: account,
                 CreateNodeRequest.node: NodeDefinition({
                     NodeDefinition.type: node_type,
@@ -61,10 +67,10 @@ def test_class_based_fieldset_python_and_image(host, test_account, monkeypatch):
             )
         }
         connection = Fragmint.connect(ConnectionSpec({
-            ConnectionSpec.host: str(destination),
+            ConnectionSpec.host: None if name == "local" else str(destination),
             ConnectionSpec.account: account,
             ConnectionSpec.data_session: DataSession({
-                DataSession.f_root: str(project),
+                DataSession.f_root: str(destination if name == "local" else project),
                 DataSession.f_unlocked: True,
             }),
             ConnectionSpec.execute_class_map: (
@@ -79,7 +85,11 @@ def test_class_based_fieldset_python_and_image(host, test_account, monkeypatch):
             ),
         }))
         graphs = Fragmint.list_graphs(ListGraphsRequest({
-            ListGraphsRequest.host: str(destination),
+            ListGraphsRequest.host: None if name == "local" else str(destination),
+            ListGraphsRequest.data_session: (
+                DataSession({DataSession.f_root: str(destination), DataSession.f_unlocked: True})
+                if name == "local" else None
+            ),
             ListGraphsRequest.account: account,
         }))
         matching = [graph for graph in graphs if graph.name == "Default"]
@@ -144,6 +154,10 @@ def test_class_based_fieldset_python_and_image(host, test_account, monkeypatch):
         with Image.open(image_path) as image:
             image.verify()
         dprint(f"PROOF image: destination={name!r} path={str(image_path)!r}")
+        repository_integrity(
+            destination if name == "local" else project,
+            name, bound=name == "remote",
+        )
 
 
 if __name__ == "__main__":

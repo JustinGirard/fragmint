@@ -21,14 +21,14 @@ from nodejobs.dependencies.BaseSession import DataSession
 from nodejobs.dependencies.field_set import FieldSet
 
 from .models import (
-    CreateNodeRequest, DownloadGraphRequest, GetNodeRequest,
+    CreateNodeRequest, DownloadGraphRequest, GetNodeRequest, GraphAssociation,
     GraphDownloadReceipt, GraphRecord, GraphUploadReceipt, HttpInvokeRequest,
     ListGraphsRequest, LocalGraphIndex, LocalGraphRow, LocalGraphSave,
     LocalNodeDataSession, LocalNodeDependencies, LocalNodeEntry,
-    LocalNodeSettings, NodeDetail, NodeRecord, ProfileFields,
+    LocalNodeSettings, NodeDetail, NodeRecord, ProfileFields, ProjectInventory,
     UploadGraphFileRequest, UploadGraphRequest,
 )
-from .registries import GraphRegistry, LocalGraphRegistry
+from .registries import GraphRegistry, HttpGraphRegistry, LocalGraphRegistry
 
 
 class HttpExecuteData(ExecuteArgs):
@@ -79,8 +79,278 @@ class HttpDestination(BaseService):
 
 class LocalDestination(BaseService):
     @staticmethod
+    def validate_repository(root, registration_root, *, server=False,
+                            association=None):
+        """Read-only reconciliation of declared graphs with managed storage.
+
+        root is a local project directory, or an account's server user root
+        when server=True. association, when supplied for a server check, is
+        (HTTP host, account email, client local root).
+        """
+        root = Path(root).resolve()
+        registration_root = Path(registration_root).resolve()
+        problems = []
+        if server:
+            LocalDestination._validate_server_repository(
+                root, registration_root, association, problems
+            )
+        else:
+            LocalDestination._validate_local_repository(
+                root, registration_root, problems
+            )
+        if problems:
+            raise AssertionError(
+                "repository_integrity_failed:\n" + "\n".join(problems)
+            )
+
+    @staticmethod
+    def _repository_json(path, problems):
+        if not path.is_file():
+            problems.append(f"required_file_missing: expected={path}")
+            return None
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError, UnicodeError) as exc:
+            problems.append(f"invalid_repository_json: path={path}: {exc}")
+            return None
+
+    @staticmethod
+    def _validate_graph_files(graph_root, name, problems):
+        save_path = graph_root / f"{name}_save.json"
+        saved = LocalDestination._repository_json(save_path, problems)
+        if saved is not None:
+            try:
+                LocalGraphSave(saved)
+            except (TypeError, ValueError, KeyError) as exc:
+                problems.append(f"invalid_graph_schema: path={save_path}: {exc}")
+        execution_path = graph_root / "executions" / f"{name}.json"
+        nodes = LocalDestination._repository_json(execution_path, problems)
+        if nodes is None:
+            return
+        if not isinstance(nodes, dict):
+            problems.append(f"invalid_execution_graph: path={execution_path}")
+            return
+        claimed = {}
+        for node_id, raw in nodes.items():
+            try:
+                node = LocalNodeEntry(raw)
+                node_root = (
+                    graph_root / node.settings.data_session.root /
+                    node.settings.cache_path
+                )
+                resolved = node_root.resolve()
+                if not resolved.is_relative_to(graph_root.resolve()):
+                    problems.append(
+                        f"node_reference_outside_graph: node={node_id} "
+                        f"expected_within={graph_root} actual={resolved}"
+                    )
+                elif node_root.is_symlink():
+                    problems.append(f"node_representation_symlink: path={node_root}")
+                elif resolved in claimed:
+                    problems.append(
+                        f"node_directory_collision: nodes={claimed[resolved]},{node_id} "
+                        f"actual={resolved}"
+                    )
+                elif node_root.exists() and not node_root.is_dir():
+                    problems.append(
+                        f"node_directory_collision: node={node_id} "
+                        f"expected_directory={node_root} actual_file={node_root}"
+                    )
+                else:
+                    claimed[resolved] = node_id
+                # Node cache files are initialized by execution, not creation.
+            except (TypeError, ValueError, KeyError, AttributeError) as exc:
+                problems.append(
+                    f"invalid_declared_node: node={node_id} "
+                    f"execution={execution_path}: {exc}"
+                )
+        for child in graph_root.iterdir():
+            if child.name.startswith("nd_") and child.is_dir():
+                if child.resolve() not in claimed:
+                    problems.append(
+                        f"unclaimed_node_directory: graph={graph_root} actual={child}"
+                    )
+
+    @staticmethod
+    def _validate_local_repository(project, registration_root, problems):
+        inventory_path = registration_root / "registrations" / "projects.json"
+        raw = LocalDestination._repository_json(inventory_path, problems)
+        if raw is None:
+            return
+        try:
+            inventory = ProjectInventory(raw)
+        except (TypeError, ValueError, KeyError) as exc:
+            problems.append(f"invalid_project_registration: path={inventory_path}: {exc}")
+            return
+        matches = [row for row in inventory.projects
+                   if Path(row.root).resolve() == project]
+        if len(matches) != 1:
+            problems.append(
+                f"project_registration_count: project={project} "
+                f"expected=1 actual={len(matches)}"
+            )
+            return
+        graph_ids = matches[0].graph_ids
+        if len(graph_ids) != len(set(graph_ids)):
+            problems.append(f"duplicate_registered_graph_ids: project={project}")
+
+        # The design boundary is independent of the current local write path.
+        managed = project / ".fragmint-client"
+        index_path = managed / "graph_index" / "graphs.json"
+        rows = LocalDestination._repository_json(index_path, problems)
+        visible = project / "fragmint"
+        visible_index = visible / "graph_index" / "graphs.json"
+        if visible_index.exists():
+            problems.append(
+                f"managed_index_outside_hidden_repository: "
+                f"expected={index_path} actual={visible_index}"
+            )
+        # Read the misplaced index only to identify *actual* graph names and
+        # locations in the error report; it never satisfies the hidden check.
+        diagnostic = (LocalDestination._repository_json(visible_index, problems)
+                      if visible_index.is_file() else {})
+        if rows is not None and not isinstance(rows, dict):
+            problems.append(f"invalid_graph_index: path={index_path}")
+            rows = None
+        if rows is not None and set(rows) != set(graph_ids):
+            problems.append(
+                f"graph_index_ids_mismatch: path={index_path} "
+                f"registered={sorted(graph_ids)} indexed={sorted(rows)}"
+            )
+        for graph_id in graph_ids:
+            expected = managed / "graphs" / graph_id
+            actual = visible / "graphs" / graph_id
+            if not expected.is_dir() or expected.is_symlink():
+                problems.append(
+                    f"registered_graph_missing_or_misplaced: id={graph_id} "
+                    f"expected={expected} "
+                    f"actual={actual if actual.exists() else '<missing>'}"
+                )
+            if actual.exists():
+                problems.append(
+                    f"managed_graph_outside_hidden_repository: "
+                    f"id={graph_id} expected={expected} actual={actual}"
+                )
+            if rows is not None and graph_id in rows and expected.is_dir():
+                try:
+                    name = LocalGraphRow(rows[graph_id]).name
+                except (TypeError, ValueError, KeyError) as exc:
+                    problems.append(
+                        f"invalid_graph_index_row: id={graph_id} "
+                        f"path={index_path}: {exc}"
+                    )
+                else:
+                    LocalDestination._validate_graph_files(expected, name, problems)
+            if actual.is_dir() and isinstance(diagnostic, dict):
+                if graph_id in diagnostic:
+                    name = LocalGraphRow(diagnostic[graph_id]).name
+                    LocalDestination._validate_graph_files(actual, name, problems)
+        for base in (managed / "graphs", visible / "graphs"):
+            if base.is_dir():
+                for child in base.iterdir():
+                    if child.is_dir() and child.name not in graph_ids:
+                        problems.append(
+                            f"unregistered_graph_directory: path={child}"
+                        )
+        for index in project.rglob("graph_index/graphs.json"):
+            if index not in (index_path, visible_index):
+                problems.append(
+                    f"independent_nested_repository: expected={index_path} "
+                    f"actual={index}"
+                )
+
+    @staticmethod
+    def _validate_server_repository(user_root, registration_root,
+                                    association, problems):
+        registry_path = (
+            user_root / "root_graph" / "executions" / "root_graph.json"
+        )
+        registry = LocalDestination._repository_json(registry_path, problems)
+        if registry is None:
+            return
+        if not isinstance(registry, dict):
+            problems.append(f"invalid_server_graph_registry: path={registry_path}")
+            return
+        graph_ids = set()
+        for entry_id, entry in registry.items():
+            try:
+                metadata = entry["dependencies"]["set_data"]
+                graph_id = metadata["graph_id"]
+                name = metadata["graph_name"]
+                declared = Path(metadata["root_path"]).resolve()
+                if entry["clas"] != "GraphExecutionNode":
+                    raise ValueError("unexpected_registry_node_class")
+            except (TypeError, ValueError, KeyError) as exc:
+                problems.append(
+                    f"invalid_server_graph_record: entry={entry_id} "
+                    f"path={registry_path}: {exc}"
+                )
+                continue
+            expected = user_root / "graphs" / graph_id
+            if graph_id in graph_ids:
+                problems.append(f"duplicate_server_graph_id: id={graph_id}")
+            graph_ids.add(graph_id)
+            if declared != expected.resolve():
+                problems.append(
+                    f"server_graph_reference_mismatch: id={graph_id} "
+                    f"expected={expected} actual={declared}"
+                )
+            if not expected.is_dir() or expected.is_symlink():
+                problems.append(
+                    f"server_graph_missing: id={graph_id} expected={expected} "
+                    f"actual={declared if declared.exists() else '<missing>'}"
+                )
+            else:
+                LocalDestination._validate_graph_files(expected, name, problems)
+        graphs_root = user_root / "graphs"
+        if graphs_root.is_dir():
+            for child in graphs_root.iterdir():
+                if child.is_dir() and child.name not in graph_ids:
+                    problems.append(f"unregistered_server_graph_directory: path={child}")
+        for nested in user_root.rglob("root_graph.json"):
+            if nested != registry_path:
+                problems.append(
+                    f"independent_server_registry: expected={registry_path} "
+                    f"actual={nested}"
+                )
+        if association is not None:
+            host, account_email, client_root = association
+            _, _, _, filename = HttpGraphRegistry._identity(
+                host, account_email, client_root
+            )
+            path = (registration_root / "fragmint" /
+                    "remote_graph_associations" / filename)
+            raw = LocalDestination._repository_json(path, problems)
+            if raw is not None:
+                try:
+                    record = GraphAssociation(raw)
+                    if (record.host != host.rstrip("/").lower()
+                            or record.account_email != account_email.strip().lower()
+                            or Path(record.local_root).resolve()
+                            != Path(client_root).resolve()
+                            or record.graph_id not in graph_ids):
+                        problems.append(
+                            f"client_association_mismatch: path={path} "
+                            f"expected_server_graph_ids={sorted(graph_ids)} "
+                            f"actual_graph_id={record.graph_id}"
+                        )
+                except (TypeError, ValueError, KeyError) as exc:
+                    problems.append(
+                        f"invalid_client_association: path={path}: {exc}"
+                    )
+
+    @staticmethod
     def _index(d_root):
         return LocalGraphRegistry._index(d_root)
+
+    @staticmethod
+    def _project_root(d_request):
+        if d_request.data_session is None:
+            raise ValueError("local_data_session_required")
+        root = Path(d_request.data_session.get_root())
+        if not root.is_dir():
+            raise FileNotFoundError(root)
+        return root
 
     @staticmethod
     def _migrate_legacy(d_root):
@@ -102,13 +372,13 @@ class LocalDestination(BaseService):
         }
         for graph_id in rows:
             source = d_root / "graphs" / graph_id
-            destination = d_root / "fragmint" / "graphs" / graph_id
+            destination = d_root / ".fragmint-client" / "graphs" / graph_id
             if not source.is_dir():
                 raise FileNotFoundError(source)
             if destination.exists():
                 raise FileExistsError(destination)
             shutil.copytree(source, destination)
-        cache = GraphRegistry.cache(d_root, "fragmint/graph_index")
+        cache = GraphRegistry.cache(d_root, ".fragmint-client/graph_index")
         cache.save_cache_path("graphs.json", rows)
         if {
             graph_id: LocalGraphRow(row)
@@ -152,9 +422,7 @@ class LocalDestination(BaseService):
     @staticmethod
     def upload_graph_file(d_request):
         d_request = UploadGraphFileRequest(d_request)
-        d_root = Path(d_request.host)
-        if not d_root.is_dir():
-            raise FileNotFoundError(d_root)
+        d_root = LocalDestination._project_root(d_request)
         parts = PurePosixPath(d_request.path).parts
         if (not parts or d_request.path.startswith(("/", "\\"))
                 or "\\" in d_request.path
@@ -182,9 +450,7 @@ class LocalDestination(BaseService):
     @staticmethod
     def upload_graph(d_request):
         d_request = UploadGraphRequest(d_request)
-        d_root = Path(d_request.host)
-        if not d_root.is_dir():
-            raise FileNotFoundError(d_root)
+        d_root = LocalDestination._project_root(d_request)
         source = Path(d_request.source)
         manifest = json.loads(
             (source / "__graph_package_info.json").read_text(encoding="utf-8")
@@ -201,7 +467,7 @@ class LocalDestination(BaseService):
             raise FileNotFoundError(source / old_execution)
         graph_id = f"graph-{uuid.uuid4().hex}"
         d_index, d_rows = LocalDestination._index(d_root)
-        destination = d_root / "fragmint" / "graphs" / graph_id
+        destination = d_root / ".fragmint-client" / "graphs" / graph_id
         shutil.copytree(source, destination)
         (destination / old_save).rename(
             destination / f"{d_request.name}_save.json"
@@ -231,9 +497,7 @@ class LocalDestination(BaseService):
     @staticmethod
     def download_graph(d_request):
         d_request = DownloadGraphRequest(d_request)
-        d_root = Path(d_request.host)
-        if not d_root.is_dir():
-            raise FileNotFoundError(d_root)
+        d_root = LocalDestination._project_root(d_request)
         source, d_row = LocalGraphRegistry.select(
             GraphRegistry.registration_root(), d_root, d_request.id,
             d_request.account.email,
@@ -264,10 +528,14 @@ class LocalDestination(BaseService):
         })
 
     @staticmethod
+    def read_graph(graph_path):
+        return json.loads(graph_path.read_text(encoding="utf-8"))
+
+    @staticmethod
     def execute_node(graph_path, target, method, payload, class_map):
         if not class_map or target.class_name not in class_map:
             raise ValueError("local_node_class_not_mapped")
-        graph = json.loads(graph_path.read_text(encoding="utf-8"))
+        graph = LocalDestination.read_graph(graph_path)
         matches = [
             (node_id, LocalNodeEntry(node))
             for node_id, node in graph.items()
@@ -320,13 +588,11 @@ class LocalDestination(BaseService):
     @staticmethod
     def get_node(d_request):
         d_request = GetNodeRequest(d_request)
-        d_root = Path(d_request.host)
-        if not d_root.is_dir():
-            raise FileNotFoundError(d_root)
+        d_root = LocalDestination._project_root(d_request)
         d_graph_path = LocalGraphRegistry.default_graph_path(
             GraphRegistry.registration_root(), d_root, d_request.account.email
         )
-        d_graph = json.loads(d_graph_path.read_text(encoding="utf-8"))
+        d_graph = LocalDestination.read_graph(d_graph_path)
         d_node = LocalNodeEntry(d_graph[d_request.id])
         return NodeDetail({
             NodeDetail.id: d_request.id,
@@ -338,9 +604,7 @@ class LocalDestination(BaseService):
     @staticmethod
     def list_graphs(d_request):
         d_request = ListGraphsRequest(d_request)
-        d_root = Path(d_request.host)
-        if not d_root.is_dir():
-            raise FileNotFoundError(d_root)
+        d_root = LocalDestination._project_root(d_request)
         _, d_rows = LocalDestination._index(d_root)
         return [
             GraphRecord({
@@ -358,19 +622,21 @@ class LocalDestination(BaseService):
     @staticmethod
     def create_node(d_request):
         d_request = CreateNodeRequest(d_request)
-        d_root = Path(d_request.host)
-        if not d_root.is_dir():
-            raise FileNotFoundError(d_root)
+        d_root = LocalDestination._project_root(d_request)
         d_account = d_request.account
         d_graph_id = "default-" + hashlib.sha256(
             d_account.email.strip().lower().encode()
         ).hexdigest()[:24]
-        d_index = GraphRegistry.cache(d_root, "fragmint/graph_index")
+        d_index = GraphRegistry.cache(d_root, ".fragmint-client/graph_index")
         if d_index.load_cache_path("graphs.json") is None:
             if (d_root / ".fragmint-index").is_dir():
                 LocalDestination._migrate_legacy(d_root)
             else:
                 for ancestor in d_root.resolve().parents:
+                    if (
+                        ancestor / ".fragmint-client" / "graph_index" / "graphs.json"
+                    ).is_file():
+                        raise ValueError("nested_local_project_registry")
                     if (
                         ancestor / "fragmint" / "graph_index" / "graphs.json"
                     ).is_file():
@@ -378,7 +644,7 @@ class LocalDestination(BaseService):
                 d_index.save_cache_path("graphs.json", {})
         d_index, d_rows = LocalDestination._index(d_root)
         if d_graph_id not in d_rows:
-            d_graph_root = d_root / "fragmint" / "graphs" / d_graph_id
+            d_graph_root = d_root / ".fragmint-client" / "graphs" / d_graph_id
             (d_graph_root / "executions").mkdir(parents=True, exist_ok=False)
             (d_graph_root / "Default_save.json").write_text(
                 json.dumps(

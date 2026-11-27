@@ -10,6 +10,18 @@ real remote destinations. Use parameterization or an explicit paired loop;
 assert the outcome for each. A local-only or remote-only case is a **critical
 review finding**, not parity evidence. Do not use a mock as either side.
 
+**Repository integrity:** Repository integration tests must reconcile declared
+graphs and nodes against authoritative persisted storage. Successful API
+responses and individual value assertions are insufficient; see
+[`repository_design.md`](repository_design.md). At a completed or restored
+test boundary, call `LocalDestination.validate_repository(project_root,
+registration_root)` for local storage, or
+`LocalDestination.validate_repository(server_account_root, registration_root,
+server=True, association=(host_url, account_email, client_root))` when a remote
+client association was established. Omit `association` for remote scenarios
+that did not bind one. The check is read-only and is not run automatically by
+production connection or execution.
+
 **Full local Python suite requires the real Node MCP import path and Replicate credentials.**
 The Replicate image test makes a real API call; its `REPLICATE_API_KEY` is in
 `/home/justin/projects/appfactory/.env`. Run from `fragmint/python` with the

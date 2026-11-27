@@ -29,13 +29,14 @@ class NodeDefinition(BaseData):
 
 
 class CreateNodeRequest(BaseData):
-    host: str
+    host: (str, None)
+    data_session: (DataSession, None)
     account: AccountCredentials
     node: NodeDefinition
 
 
 class ConnectionSpec(BaseData):
-    host: str
+    host: (str, None)
     account: AccountCredentials
     data_session: DataSession
     cache_path: (str, None)
@@ -59,32 +60,37 @@ class GraphAssociation(BaseData):
 
 
 class GetNodeRequest(BaseData):
-    host: str
+    host: (str, None)
+    data_session: (DataSession, None)
     account: AccountCredentials
     id: str
 
 
 class ListGraphsRequest(BaseData):
-    host: str
+    host: (str, None)
+    data_session: (DataSession, None)
     account: AccountCredentials
 
 
 class DownloadGraphRequest(BaseData):
-    host: str
+    host: (str, None)
+    data_session: (DataSession, None)
     account: AccountCredentials
     id: str
     destination: str
 
 
 class UploadGraphRequest(BaseData):
-    host: str
+    host: (str, None)
+    data_session: (DataSession, None)
     account: AccountCredentials
     source: str
     name: str
 
 
 class UploadGraphFileRequest(BaseData):
-    host: str
+    host: (str, None)
+    data_session: (DataSession, None)
     account: AccountCredentials
     id: str
     source: str
@@ -95,6 +101,22 @@ class NodeRecord(BaseData):
     id: str
     name: str
     type: str
+
+    @staticmethod
+    def resolve_cache_path(graph, node_type, reference):
+        entries = {
+            node_id: LocalNodeEntry(node) for node_id, node in graph.items()
+        }
+        if reference in entries:
+            matches = [reference] if entries[reference].clas == node_type else []
+        else:
+            matches = [
+                node_id for node_id, node in entries.items()
+                if node.clas == node_type and node.name == reference
+            ]
+        if len(matches) != 1:
+            raise ValueError("node_selection_ambiguous_or_missing")
+        return entries[matches[0]].settings.cache_path
 
 
 class ProfileFields(BaseData):

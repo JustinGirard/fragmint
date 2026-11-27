@@ -1,4 +1,4 @@
-"""Small developer-facing graph call tests against real local storage."""
+"""Developer-facing V2 graph calls against real local and remote storage."""
 
 import json
 from pathlib import Path
@@ -6,17 +6,10 @@ from pathlib import Path
 import dotenv
 import pytest
 
-from ai_services.node_mcp import NodeTarget
 from ai_services.nodes import field_set
-from nodejobs.dependencies.BaseData import BaseData
-from nodejobs.dependencies.BaseSession import DataSession
 
 from fragmint import Fragmint
-from fragmint.client.client import FragmintConnection
-from fragmint.client.models import (
-    AccountCredentials, ConnectionSpec, CreateNodeRequest, ListGraphsRequest,
-    NodeDefinition,
-)
+from fragmint.client.models import ListGraphsRequest
 from fragmint.client.registries import LocalGraphRegistry
 
 
@@ -53,7 +46,7 @@ def _assert_saved_value(host, root, destination, account, created, value):
 
 @pytest.mark.parametrize("destination_kind", ("local", "remote"))
 def test_bound_fieldset_set_data_persists(
-    host, test_account, monkeypatch, destination_kind
+    host, test_account, monkeypatch, destination_kind, repository_integrity
 ):
     root = Path(host.root)
     monkeypatch.setenv("FRAGMINT_ROOT", str(root / "fragmint_root"))
@@ -61,54 +54,45 @@ def test_bound_fieldset_set_data_persists(
     if destination_kind == "local":
         project.mkdir()
     destination = project if destination_kind == "local" else host.url
-    account = AccountCredentials({
-        AccountCredentials.email: test_account.email,
-        AccountCredentials.token: test_account.token,
-    })
-    created = Fragmint.create_node(CreateNodeRequest({
-        CreateNodeRequest.host: str(destination),
-        CreateNodeRequest.account: account,
-        CreateNodeRequest.node: NodeDefinition({
-            NodeDefinition.type: "FieldSet",
-            NodeDefinition.name: "Profile",
-            NodeDefinition.fields: {"title": "Initial", "count": 1},
-        }),
-    }))
-    connection = Fragmint.connect(ConnectionSpec({
-        ConnectionSpec.host: str(destination),
-        ConnectionSpec.account: account,
-        ConnectionSpec.data_session: DataSession({
-            DataSession.f_root: str(root / "ergonomic-session"),
-            DataSession.f_unlocked: True,
-        }),
-        ConnectionSpec.execute_class_map: (
-            {"FieldSet": str(Path(field_set.__file__).resolve())}
-            if destination_kind == "local" else None
-        ),
-    }))
-    if destination_kind == "remote":
-        graphs = Fragmint.list_graphs(ListGraphsRequest({
-            ListGraphsRequest.host: str(destination),
-            ListGraphsRequest.account: account,
-        }))
-        matching = [graph for graph in graphs if graph.name == "Default"]
-        assert len(matching) == 1
-        connection.bind_graph(matching[0].id)
 
-    fs = connection.FieldSet({NodeTarget.cache_path: created.id})
-    result = fs.set_data(BaseData({"value": "hello"}))
+    connection = (
+        Fragmint.connect_v2(
+            root_path=project,
+            email=test_account.email,
+            token=test_account.token,
+            execute_class_map={"FieldSet": str(Path(field_set.__file__).resolve())},
+        )
+        if destination_kind == "local"
+        else Fragmint.connect_v2(
+            root_path=root,
+            host=host.url,
+            email=test_account.email,
+            token=test_account.token,
+        )
+    )
+    created = connection.create_node_v2(
+        "FieldSet", name="profile", fields={"title": "Initial", "count": 1}
+    )
+    profile = connection.FieldSet_v2("profile")
+    result = profile.set_data({"value": "hello"})
     assert result["value"] == "hello"
 
-    _assert_saved_value(host, root, destination, account, created, "hello")
+    _assert_saved_value(
+        host, root, destination, test_account.credentials, created, "hello"
+    )
     dprint(
-        f"PROOF ergonomic FieldSet persisted: destination={destination_kind!r} "
+        f"PROOF ergonomic V2 FieldSet persisted: destination={destination_kind!r} "
         f"node_id={created.id!r} value={result['value']!r}"
+    )
+    repository_integrity(
+        Path(connection.spec.data_session.get_root()),
+        destination_kind, bound=destination_kind == "remote",
     )
 
 
 @pytest.mark.parametrize("destination_kind", ("local", "remote"))
 def test_static_bound_fieldset_set_data_persists(
-    host, test_account, monkeypatch, destination_kind
+    host, test_account, monkeypatch, destination_kind, repository_integrity
 ):
     root = Path(host.root)
     monkeypatch.setenv("FRAGMINT_ROOT", str(root / "fragmint_root"))
@@ -116,51 +100,39 @@ def test_static_bound_fieldset_set_data_persists(
     if destination_kind == "local":
         project.mkdir()
     destination = project if destination_kind == "local" else host.url
-    account = AccountCredentials({
-        AccountCredentials.email: test_account.email,
-        AccountCredentials.token: test_account.token,
-    })
-    created = Fragmint.create_node(CreateNodeRequest({
-        CreateNodeRequest.host: str(destination),
-        CreateNodeRequest.account: account,
-        CreateNodeRequest.node: NodeDefinition({
-            NodeDefinition.type: "FieldSet",
-            NodeDefinition.name: "Profile",
-            NodeDefinition.fields: {"title": "Initial", "count": 1},
-        }),
-    }))
-    spec = ConnectionSpec({
-        ConnectionSpec.host: str(destination),
-        ConnectionSpec.account: account,
-        ConnectionSpec.data_session: DataSession({
-            DataSession.f_root: str(root / "static-ergonomic-session"),
-            DataSession.f_unlocked: True,
-        }),
-        ConnectionSpec.execute_class_map: (
-            {"FieldSet": str(Path(field_set.__file__).resolve())}
-            if destination_kind == "local" else None
-        ),
-    })
-    if destination_kind == "remote":
-        graphs = Fragmint.list_graphs(ListGraphsRequest({
-            ListGraphsRequest.host: str(destination),
-            ListGraphsRequest.account: account,
-        }))
-        matching = [graph for graph in graphs if graph.name == "Default"]
-        assert len(matching) == 1
-        Fragmint.connect(spec).bind_graph(matching[0].id)
 
-    fs = Fragmint.FieldSet({
-        FragmintConnection.spec: spec,
-        NodeTarget.cache_path: created.id,
-    })
-    result = fs.set_data(BaseData({"value": "hello"}))
+    connection = (
+        Fragmint.connect_v2(
+            root_path=project,
+            email=test_account.email,
+            token=test_account.token,
+            execute_class_map={"FieldSet": str(Path(field_set.__file__).resolve())},
+        )
+        if destination_kind == "local"
+        else Fragmint.connect_v2(
+            root_path=root,
+            host=host.url,
+            email=test_account.email,
+            token=test_account.token,
+        )
+    )
+    created = connection.create_node_v2(
+        "FieldSet", name="profile", fields={"title": "Initial", "count": 1}
+    )
+    profile = Fragmint.FieldSet_v2("profile", connection=connection)
+    result = profile.set_data({"value": "hello"})
     assert result["value"] == "hello"
 
-    _assert_saved_value(host, root, destination, account, created, "hello")
+    _assert_saved_value(
+        host, root, destination, test_account.credentials, created, "hello"
+    )
     dprint(
-        f"PROOF static ergonomic FieldSet persisted: destination={destination_kind!r} "
+        f"PROOF static ergonomic V2 FieldSet persisted: destination={destination_kind!r} "
         f"node_id={created.id!r} value={result['value']!r}"
+    )
+    repository_integrity(
+        Path(connection.spec.data_session.get_root()),
+        destination_kind, bound=destination_kind == "remote",
     )
 
 

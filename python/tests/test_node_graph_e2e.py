@@ -42,7 +42,7 @@ def dprint(*a, **k):
 
 
 def test_developer_can_take_a_node_and_graph_full_circle(
-    host, test_account, monkeypatch
+    host, test_account, monkeypatch, repository_integrity
 ):
     d_root = Path(host.root)
     monkeypatch.setenv("FRAGMINT_ROOT", str(d_root / "fragmint_root"))
@@ -55,10 +55,14 @@ def test_developer_can_take_a_node_and_graph_full_circle(
         if d_name == "local":
             Path(d_destination).mkdir()
         dprint(f"PROOF client destination: kind={d_name!r} destination={d_destination!r}")
-        run_node_graph_journey(d_destination, test_account, d_artifacts)
+        run_node_graph_journey(d_destination, test_account, d_artifacts, d_name)
+        repository_integrity(
+            d_destination if d_name == "local" else d_artifacts,
+            d_name, bound=d_name == "http",
+        )
 
 
-def run_node_graph_journey(destination, test_account, d_artifacts):
+def run_node_graph_journey(destination, test_account, d_artifacts, kind):
     d_account = AccountCredentials({
         AccountCredentials.email: test_account.email,
         AccountCredentials.token: test_account.token,
@@ -66,7 +70,12 @@ def run_node_graph_journey(destination, test_account, d_artifacts):
 
     # 1. Static call: one complete request; no graph setup for the first node.
     d_created_node = Fragmint.create_node(Create({
-        Create.host: destination,
+        Create.host: None if kind == "local" else destination,
+        Create.data_session: (
+            DataSession({
+                DataSession.f_root: str(destination), DataSession.f_unlocked: True,
+            }) if kind == "local" else None
+        ),
         Create.account: d_account,
         Create.node: {
             Node.type: "FieldSet",
@@ -75,10 +84,12 @@ def run_node_graph_journey(destination, test_account, d_artifacts):
         },
     }))
     d_connection = Fragmint.connect(ConnectionSpec({
-        ConnectionSpec.host: destination,
+        ConnectionSpec.host: None if kind == "local" else destination,
         ConnectionSpec.account: d_account,
         ConnectionSpec.data_session: DataSession({
-            DataSession.f_root: str(d_artifacts),
+            DataSession.f_root: str(
+                destination if kind == "local" else d_artifacts
+            ),
             DataSession.f_unlocked: True,
         }),
         ConnectionSpec.execute_class_map: (
@@ -197,10 +208,12 @@ def run_node_graph_journey(destination, test_account, d_artifacts):
     assert d_output.get("value") == "hello", d_output
     dprint(f"PROOF FieldSet set_data output: value={d_output['value']!r}")
     bound = Fragmint.connect(ConnectionSpec({
-        ConnectionSpec.host: destination,
+        ConnectionSpec.host: None if kind == "local" else destination,
         ConnectionSpec.account: d_account,
         ConnectionSpec.data_session: DataSession({
-            DataSession.f_root: str(d_artifacts),
+            DataSession.f_root: str(
+                destination if kind == "local" else d_artifacts
+            ),
             DataSession.f_unlocked: True,
         }),
         ConnectionSpec.cache_path: d_created_node.id,

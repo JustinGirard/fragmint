@@ -5,9 +5,33 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from ai_services.node_mcp import UserData
 from nodejobs.jobs import Jobs
 
+from fragmint.client.destinations import LocalDestination
 from node_mcp_test_host import register_test_account, start_test_host
+
+
+@pytest.fixture
+def repository_integrity(host, test_account):
+    def verify(project_root, kind, *, bound=False):
+        registration_root = Path(host.root) / "fragmint_root"
+        if kind == "local":
+            LocalDestination.validate_repository(project_root, registration_root)
+            return
+        user_root = UserData.user_root_abs(
+            public_root_abs=str(host.root),
+            auth_email=test_account.email,
+        )
+        association = (
+            (host.url, test_account.email, project_root) if bound else None
+        )
+        LocalDestination.validate_repository(
+            user_root, registration_root, server=True,
+            association=association,
+        )
+
+    return verify
 
 
 @pytest.fixture

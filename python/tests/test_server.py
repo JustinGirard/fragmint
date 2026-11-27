@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from nodejobs.dependencies.BaseSession import DataSession
 
 from fragmint import Fragmint
 from fragmint.client.models import (
@@ -17,7 +18,9 @@ def dprint(*args, **kwargs):
         print(*args, **kwargs)
 
 
-def test_real_host_lists_created_graph(host, test_account, monkeypatch):
+def test_real_host_lists_created_graph(
+    host, test_account, monkeypatch, repository_integrity
+):
     root = Path(host.root)
     monkeypatch.setenv("FRAGMINT_ROOT", str(root / "fragmint_root"))
     account = AccountCredentials({
@@ -31,7 +34,11 @@ def test_real_host_lists_created_graph(host, test_account, monkeypatch):
         if name == "local":
             destination.mkdir()
         node = Fragmint.create_node(CreateNodeRequest({
-            CreateNodeRequest.host: str(destination),
+            CreateNodeRequest.host: None if name == "local" else str(destination),
+            CreateNodeRequest.data_session: (
+                DataSession({DataSession.f_root: str(destination), DataSession.f_unlocked: True})
+                if name == "local" else None
+            ),
             CreateNodeRequest.account: account,
             CreateNodeRequest.node: NodeDefinition({
                 NodeDefinition.type: "FieldSet",
@@ -40,7 +47,11 @@ def test_real_host_lists_created_graph(host, test_account, monkeypatch):
             }),
         }))
         graphs = Fragmint.list_graphs(ListGraphsRequest({
-            ListGraphsRequest.host: str(destination),
+            ListGraphsRequest.host: None if name == "local" else str(destination),
+            ListGraphsRequest.data_session: (
+                DataSession({DataSession.f_root: str(destination), DataSession.f_unlocked: True})
+                if name == "local" else None
+            ),
             ListGraphsRequest.account: account,
         }))
         defaults = [graph for graph in graphs if graph.name == "Default"]
@@ -49,6 +60,7 @@ def test_real_host_lists_created_graph(host, test_account, monkeypatch):
             f"PROOF graph listed: destination={name!r} "
             f"graph_id={defaults[0].id!r} node_id={node.id!r}"
         )
+        repository_integrity(destination, name)
 
 
 if __name__ == "__main__":

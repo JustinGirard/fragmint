@@ -1,5 +1,26 @@
 # Fragmint SDK — Ergonomic Interface V2 Development Proposal
 
+## Current task — Stage 2B: local host reconciliation and repository containment
+
+Follow the [revised investigation roadmap](roadmap.md) and the authoritative
+[`repository_design.md`](../../docs/repository_design.md). Stage 2A's local-host
+guards, removal of the blanket `host`/`DataSession` rejection, repository
+integrity verifier, additional test postconditions and existing E03/E05 guards
+have been applied. The complete Python suite finished with **10 passed, 28
+failed, 2 warnings**; see `/tmp/opencode/fragmint-stage2-repository-suite.log`.
+
+The suite failures comprise 25 direct local-host rejections, one local
+concurrency assertion caused by two such rejections, and two remote E05
+rejections. No repository-integrity or E03 rejection was observed; blocked
+remote branches are not remote test failures. Prepare, **without applying**,
+the smallest source-grounded correction that establishes the local repository
+from `DataSession` and contains its managed graph indexes, graph representations
+and internal artifacts inside `.fragmint-client`. Preserve remote HTTP `host`,
+structured `DataSession`/`cache_path` targeting, existing test calls and failure
+evidence. Do not begin Stage 2C resource-reference disambiguation or repair
+unrelated failures. Subsequent historical proposals and examples below do not
+supersede this current Stage 2B scope or the design reference.
+
 **Supervisor ergonomic goal.** This guide defines the intended developer-facing interface; completion of the narrower V2 experiment does not establish completion of this goal.
 
 **Testing gate:** Every new or changed destination-dependent ergonomic test
@@ -13,6 +34,18 @@ Related task documents:
 - [Plan conversion progress](fragmint-ergonomic-v2-plan_conversion_progress.md)
 - [Narrow experiment revision](experiment-revision.md)
 - Developer-facing evidence: [`test_ergonomic_usage_v2.py`](../../python/tests/test_ergonomic_usage_v2.py)
+
+## Supervisor-led duplicate-input investigation — Stage 1 findings
+
+These are confirmed inappropriate interface usages, not implementation decisions or permission to advance stages. An outer connection path and an inner contained-resource path are distinct, legitimate targets; this inventory concerns duplicate representations of the *same* target or identity.
+
+| ID | Confirmed finding | Source evidence |
+|---|---|---|
+| E01 | `connect_v2` requires duplicate outer targeting through `destination` and `DataSession`. Supplying both representations is inappropriate even when their values match. | `python/src/fragmint/client/client.py` (`connect_v2`); `python/tests/test_ergonomic_usage_v2.py` (both connection calls). |
+| E03 | Connection-bound `graph_ops` accepts another `account` even though the connection already establishes account identity. Supplying the same account twice or replacing it with a different account is inappropriate. | `python/src/fragmint/client/client.py` (`_GraphOps.__getattr__`, `FragmintConnection._dispatch`); `python/src/fragmint/client/models.py` (`ConnectionSpec`, `CreateNodeRequest`). |
+| E05 | Remote V2 usage requires a subsequent public `bind_default_graph_v2()` call to complete connection targeting after the developer has already expressed the intended target. | `python/tests/test_ergonomic_usage_v2.py` (connection, creation, remote binding sequence); `python/src/fragmint/client/client.py` (`bind_default_graph_v2`, `_bind_graph`, `_invoke_node`). |
+
+Stage 1 remains in progress: inspect only the remaining ergonomic wrappers for duplicate representations. Do not fix these findings or change tests until the supervisor directs the later stages.
 
 ## Remaining ergonomic acceptance checklist
 

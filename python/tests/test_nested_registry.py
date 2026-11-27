@@ -22,7 +22,7 @@ def dprint(*args, **kwargs):
 
 @pytest.mark.parametrize("destination_kind", ("local", "remote"))
 def test_subdirectory_connection_does_not_create_independent_registry(
-    host, test_account, monkeypatch, destination_kind
+    host, test_account, monkeypatch, destination_kind, repository_integrity
 ):
     root = Path(host.root)
     registration_root = root / "fragmint_root"
@@ -34,7 +34,7 @@ def test_subdirectory_connection_does_not_create_independent_registry(
 
     def connect_and_create(target, session_root):
         connection = Fragmint.connect_v2(
-            target,
+            None if destination_kind == "local" else target,
             account=account,
             data_session=DataSession({
                 DataSession.f_root: str(session_root),
@@ -48,7 +48,11 @@ def test_subdirectory_connection_does_not_create_independent_registry(
 
     created = connect_and_create(destination, project)
     graphs_before = Fragmint.list_graphs(ListGraphsRequest({
-        ListGraphsRequest.host: str(destination),
+        ListGraphsRequest.host: None if destination_kind == "local" else str(destination),
+        ListGraphsRequest.data_session: (
+            DataSession({DataSession.f_root: str(project), DataSession.f_unlocked: True})
+            if destination_kind == "local" else None
+        ),
         ListGraphsRequest.account: account,
     }))
     defaults = [graph for graph in graphs_before if graph.name == "Default"]
@@ -56,7 +60,7 @@ def test_subdirectory_connection_does_not_create_independent_registry(
     original_ids = {graph.id for graph in graphs_before}
 
     if destination_kind == "local":
-        registry = project / "fragmint" / "graph_index" / "graphs.json"
+        registry = project / ".fragmint-client" / "graph_index" / "graphs.json"
         inventory = registration_root / "registrations" / "projects.json"
         assert inventory.is_file()
     else:
@@ -99,6 +103,10 @@ def test_subdirectory_connection_does_not_create_independent_registry(
             subdirectory / "fragmint" / "graph_index" / "graphs.json"
         ).exists()
         assert not (subdirectory / "fragmint" / "graphs").exists()
+        assert not (
+            subdirectory / ".fragmint-client" / "graph_index" / "graphs.json"
+        ).exists()
+        assert not (subdirectory / ".fragmint-client" / "graphs").exists()
         projects = json.loads(inventory.read_text(encoding="utf-8"))["projects"]
         assert not any(
             row["root"] == str(subdirectory.resolve()) for row in projects
@@ -121,9 +129,11 @@ def test_subdirectory_connection_does_not_create_independent_registry(
                 f"PROOF expected repository rejection: kind={destination_kind!r} "
                 f"reason={str(rejection)!r}"
             )
+            repository_integrity(project, destination_kind)
             return
         raise rejection
     dprint(f"PROOF no independent nested registry: kind={destination_kind!r}")
+    repository_integrity(project, destination_kind)
 
 
 if __name__ == "__main__":

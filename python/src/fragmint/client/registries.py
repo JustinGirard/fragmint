@@ -53,7 +53,7 @@ class LocalGraphRegistry(GraphRegistry):
 
     @staticmethod
     def _index(project_root):
-        cache = GraphRegistry.cache(project_root, "fragmint/graph_index")
+        cache = GraphRegistry.cache(project_root, ".fragmint-client/graph_index")
         rows = cache.load_cache_path("graphs.json")
         if rows is None:
             if (Path(project_root) / ".fragmint-index").is_dir():
@@ -75,7 +75,7 @@ class LocalGraphRegistry(GraphRegistry):
         _, rows = LocalGraphRegistry._index(project)
         if graph_id not in rows:
             raise KeyError(graph_id)
-        if not (Path(project) / "fragmint" / "graphs" / graph_id).is_dir():
+        if not (Path(project) / ".fragmint-client" / "graphs" / graph_id).is_dir():
             raise FileNotFoundError(graph_id)
         cache, inventory = LocalGraphRegistry._inventory(registration_root)
         projects = [] if inventory is None else list(inventory.projects)
@@ -112,7 +112,7 @@ class LocalGraphRegistry(GraphRegistry):
         row = rows[graph_id]
         if row.owner != account_email.strip().lower():
             raise PermissionError(graph_id)
-        graph_root = Path(project) / "fragmint" / "graphs" / graph_id
+        graph_root = Path(project) / ".fragmint-client" / "graphs" / graph_id
         if not graph_root.is_dir():
             raise FileNotFoundError(graph_root)
         return graph_root, row

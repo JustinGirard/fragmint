@@ -41,18 +41,18 @@ def _node_call(value, target=None):
     return BaseData(data)
 
 
-def _connection(destination, account, session_root, cache_path=None):
+def _connection(destination, account, session_root, cache_path=None, *, kind):
     return Fragmint.connect(ConnectionSpec({
-        ConnectionSpec.host: str(destination),
+        ConnectionSpec.host: None if kind == "local" else str(destination),
         ConnectionSpec.account: account,
         ConnectionSpec.data_session: DataSession({
-            DataSession.f_root: str(session_root),
+            DataSession.f_root: str(destination if kind == "local" else session_root),
             DataSession.f_unlocked: True,
         }),
         ConnectionSpec.cache_path: cache_path,
         ConnectionSpec.execute_class_map: (
             {"FieldSet": str(Path(field_set.__file__).resolve())}
-            if Path(destination).is_dir() else None
+            if kind == "local" else None
         ),
     }))
 
@@ -75,7 +75,11 @@ def _destinations(host, test_account, monkeypatch):
         if name == "local":
             destination.mkdir(exist_ok=True)
         created = Fragmint.create_node(CreateNodeRequest({
-            CreateNodeRequest.host: str(destination),
+            CreateNodeRequest.host: None if name == "local" else str(destination),
+            CreateNodeRequest.data_session: (
+                DataSession({DataSession.f_root: str(destination), DataSession.f_unlocked: True})
+                if name == "local" else None
+            ),
             CreateNodeRequest.account: account,
             CreateNodeRequest.node: NodeDefinition({
                 NodeDefinition.type: "FieldSet",
@@ -84,14 +88,18 @@ def _destinations(host, test_account, monkeypatch):
             }),
         }))
         graphs = Fragmint.list_graphs(ListGraphsRequest({
-            ListGraphsRequest.host: str(destination),
+            ListGraphsRequest.host: None if name == "local" else str(destination),
+            ListGraphsRequest.data_session: (
+                DataSession({DataSession.f_root: str(destination), DataSession.f_unlocked: True})
+                if name == "local" else None
+            ),
             ListGraphsRequest.account: account,
         }))
         matching = [graph for graph in graphs if graph.name == "Default"]
         assert len(matching) == 1
         graph_id = matching[0].id
         connection = _connection(
-            destination, account, project, cache_path=created.id
+            destination, account, project, cache_path=created.id, kind=name
         )
         if name == "remote":
             connection.bind_graph(graph_id)
@@ -118,8 +126,16 @@ def _connection_select(context):
     return connection.select_graph()
 
 
+def _verify_contexts(contexts, repository_integrity):
+    for name, destination, project, _, _ in contexts:
+        repository_integrity(
+            destination if name == "local" else project,
+            name, bound=name == "remote",
+        )
+
+
 def test_both_destinations_reject_missing_registration(
-    host, test_account, monkeypatch
+    host, test_account, monkeypatch, repository_integrity
 ):
     registration_root, account, contexts = _destinations(
         host, test_account, monkeypatch
@@ -152,10 +168,11 @@ def test_both_destinations_reject_missing_registration(
             f"PROOF missing registration rejected: destination={name!r} "
             f"graph_id={graph_id!r}"
         )
+    _verify_contexts(contexts, repository_integrity)
 
 
 def test_both_destinations_reopen_named_records(
-    host, test_account, monkeypatch
+    host, test_account, monkeypatch, repository_integrity
 ):
     registration_root, account, contexts = _destinations(
         host, test_account, monkeypatch
@@ -164,10 +181,10 @@ def test_both_destinations_reopen_named_records(
         name, destination, project, graph_id, connection = context
         direct = _direct_select(registration_root, account, context)
         assert _connection_select(context) == direct
-        reopened = _connection(destination, account, project)
+        reopened = _connection(destination, account, project, kind=name)
         if name == "local":
             index_path = (
-                destination / "fragmint" / "graph_index" / "graphs.json"
+                destination / ".fragmint-client" / "graph_index" / "graphs.json"
             )
             inventory_path = (
                 registration_root / "registrations" / "projects.json"
@@ -180,7 +197,7 @@ def test_both_destinations_reopen_named_records(
                 for row in inventory["projects"]
             )
             assert reopened.select_graph(graph_id) == direct
-            index = GraphRegistry.cache(destination, "fragmint/graph_index")
+            index = GraphRegistry.cache(destination, ".fragmint-client/graph_index")
             original = index.load_cache_path("graphs.json")
             index.save_cache_path(
                 "graphs.json",
@@ -207,10 +224,11 @@ def test_both_destinations_reopen_named_records(
             f"PROOF named record reopened: destination={name!r} "
             f"graph_id={graph_id!r}"
         )
+    _verify_contexts(contexts, repository_integrity)
 
 
 def test_both_destinations_have_no_current_selection(
-    host, test_account, monkeypatch
+    host, test_account, monkeypatch, repository_integrity
 ):
     registration_root, account, contexts = _destinations(
         host, test_account, monkeypatch
@@ -241,10 +259,11 @@ def test_both_destinations_have_no_current_selection(
             f"PROOF selection isolated: destination={name!r} "
             f"graph_id={graph_id!r}"
         )
+    _verify_contexts(contexts, repository_integrity)
 
 
 def test_both_destinations_cache_method_warnings(
-    host, test_account, monkeypatch
+    host, test_account, monkeypatch, repository_integrity
 ):
     _, _, contexts = _destinations(host, test_account, monkeypatch)
     for name, _, project, graph_id, _ in contexts:
@@ -278,23 +297,24 @@ def test_both_destinations_cache_method_warnings(
             f"PROOF cache methods: destination={name!r} "
             f"named='named.json' generated={generated!r}"
         )
+    _verify_contexts(contexts, repository_integrity)
 
 
 def test_both_destinations_reopen_registered_graph_selection(
-    host, test_account, monkeypatch
+    host, test_account, monkeypatch, repository_integrity
 ):
     registration_root, account, contexts = _destinations(
         host, test_account, monkeypatch
     )
     for context in contexts:
         name, destination, project, graph_id, _ = context
-        reopened = _connection(destination, account, project)
+        reopened = _connection(destination, account, project, kind=name)
         if name == "local":
             graph_path = LocalGraphRegistry.default_graph_path(
                 registration_root, destination, account.email
             )
             assert graph_path == (
-                destination / "fragmint" / "graphs" / graph_id /
+                destination / ".fragmint-client" / "graphs" / graph_id /
                 "executions" / "Default.json"
             )
             assert graph_path.is_file()
@@ -333,16 +353,17 @@ def test_both_destinations_reopen_registered_graph_selection(
             f"PROOF registered graph reopened: destination={name!r} "
             f"graph_id={graph_id!r}"
         )
+    _verify_contexts(contexts, repository_integrity)
 
 
 def test_both_destinations_stage4_selection_and_local_write(
-    host, test_account, monkeypatch
+    host, test_account, monkeypatch, repository_integrity
 ):
     registration_root, account, contexts = _destinations(
         host, test_account, monkeypatch
     )
     for name, destination, project, graph_id, connection in contexts:
-        reopened = _connection(destination, account, project)
+        reopened = _connection(destination, account, project, kind=name)
         if name == "local":
             graph_path = LocalGraphRegistry.default_graph_path(
                 registration_root, destination, account.email
@@ -370,10 +391,11 @@ def test_both_destinations_stage4_selection_and_local_write(
             }))
             assert len([graph for graph in graphs if graph.id == graph_id]) == 1
             dprint(f"PROOF remote graph still listed: graph_id={graph_id!r}")
+    _verify_contexts(contexts, repository_integrity)
 
 
 def test_both_destinations_stage4_reject_invalid_local_calls(
-    host, test_account, monkeypatch
+    host, test_account, monkeypatch, repository_integrity
 ):
     registration_root, account, contexts = _destinations(
         host, test_account, monkeypatch
@@ -423,10 +445,11 @@ def test_both_destinations_stage4_reject_invalid_local_calls(
             }))
             assert len([graph for graph in graphs if graph.id == graph_id]) == 1
             dprint(f"PROOF remote selection unchanged: graph_id={graph_id!r}")
+    _verify_contexts(contexts, repository_integrity)
 
 
 def test_both_destinations_stage5_execute_selected_graph(
-    host, test_account, monkeypatch
+    host, test_account, monkeypatch, repository_integrity
 ):
     registration_root, account, contexts = _destinations(
         host, test_account, monkeypatch
@@ -509,10 +532,11 @@ def test_both_destinations_stage5_execute_selected_graph(
                 f"override_root={str(override_root)!r}"
             )
         assert connection.data_session.get_root() == original_session_root
+    _verify_contexts(contexts, repository_integrity)
 
 
 def test_both_destinations_python_command_concatenates_inline_code(
-    host, test_account, monkeypatch
+    host, test_account, monkeypatch, repository_integrity
 ):
     root = Path(host.root)
     monkeypatch.setenv("FRAGMINT_ROOT", str(root / "fragmint_root"))
@@ -527,7 +551,11 @@ def test_both_destinations_python_command_concatenates_inline_code(
         if name == "local":
             destination.mkdir()
         created = Fragmint.create_node(CreateNodeRequest({
-            CreateNodeRequest.host: str(destination),
+            CreateNodeRequest.host: None if name == "local" else str(destination),
+            CreateNodeRequest.data_session: (
+                DataSession({DataSession.f_root: str(destination), DataSession.f_unlocked: True})
+                if name == "local" else None
+            ),
             CreateNodeRequest.account: account,
             CreateNodeRequest.node: NodeDefinition({
                 NodeDefinition.type: "PythonCommand",
@@ -536,7 +564,11 @@ def test_both_destinations_python_command_concatenates_inline_code(
             }),
         }))
         graphs = Fragmint.list_graphs(ListGraphsRequest({
-            ListGraphsRequest.host: str(destination),
+            ListGraphsRequest.host: None if name == "local" else str(destination),
+            ListGraphsRequest.data_session: (
+                DataSession({DataSession.f_root: str(destination), DataSession.f_unlocked: True})
+                if name == "local" else None
+            ),
             ListGraphsRequest.account: account,
         }))
         matching = [graph for graph in graphs if graph.name == "Default"]
@@ -545,7 +577,7 @@ def test_both_destinations_python_command_concatenates_inline_code(
         project = root / f"{name}-python-command-session"
         project.mkdir()
         connection = _connection(
-            destination, account, project, cache_path=created.id
+            destination, account, project, cache_path=created.id, kind=name
         )
         connection.spec.execute_class_map = {
             "PythonCommand": str(Path(python_command.__file__).resolve()),
@@ -578,10 +610,14 @@ def test_both_destinations_python_command_concatenates_inline_code(
             f"PROOF inline PythonCommand: destination={name!r} "
             f"node_id={created.id!r} result={result!r}"
         )
+        repository_integrity(
+            destination if name == "local" else project,
+            name, bound=name == "remote",
+        )
 
 
 def test_both_destinations_replicate_node_generates_image(
-    host, test_account, monkeypatch
+    host, test_account, monkeypatch, repository_integrity
 ):
     root = Path(host.root)
     monkeypatch.setenv("FRAGMINT_ROOT", str(root / "fragmint_root"))
@@ -596,7 +632,11 @@ def test_both_destinations_replicate_node_generates_image(
         if name == "local":
             destination.mkdir()
         created = Fragmint.create_node(CreateNodeRequest({
-            CreateNodeRequest.host: str(destination),
+            CreateNodeRequest.host: None if name == "local" else str(destination),
+            CreateNodeRequest.data_session: (
+                DataSession({DataSession.f_root: str(destination), DataSession.f_unlocked: True})
+                if name == "local" else None
+            ),
             CreateNodeRequest.account: account,
             CreateNodeRequest.node: NodeDefinition({
                 NodeDefinition.type: "ReplicateCachingComponent",
@@ -607,7 +647,7 @@ def test_both_destinations_replicate_node_generates_image(
         project = root / f"{name}-replicate-session"
         project.mkdir()
         connection = _connection(
-            destination, account, project, cache_path=created.id,
+            destination, account, project, cache_path=created.id, kind=name,
         )
         connection.spec.execute_class_map = {
             "ReplicateCachingComponent": str(
@@ -662,6 +702,10 @@ def test_both_destinations_replicate_node_generates_image(
         dprint(
             f"PROOF real Replicate image: destination={name!r} "
             f"node_id={created.id!r} image_path={str(image_path)!r}"
+        )
+        repository_integrity(
+            destination if name == "local" else project,
+            name, bound=name == "remote",
         )
 
 
