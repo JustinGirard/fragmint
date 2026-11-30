@@ -34,6 +34,13 @@ def dprint(*args, **kwargs):
         print(*args, **kwargs)
 
 
+def test_registration_root_defaults_to_user_storage(monkeypatch, tmp_path):
+    monkeypatch.delenv("FRAGMINT_ROOT", raising=False)
+    assert GraphRegistry.registration_root() == (Path.home() / ".fragmint").resolve()
+    monkeypatch.setenv("FRAGMINT_ROOT", str(tmp_path / "fragmint_root"))
+    assert GraphRegistry.registration_root() == (tmp_path / "fragmint_root").resolve()
+
+
 def _node_call(value, target=None):
     data = {ExecuteArgs.args: {"value": value}}
     if target is not None:

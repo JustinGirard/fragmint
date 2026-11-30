@@ -26,7 +26,15 @@ class GraphRegistry:
 
     @staticmethod
     def registration_root():
-        return Path(BaseData({}).do_env_mapping("<<FRAGMINT_ROOT>>")).resolve()
+        try:
+            root = BaseData({}).do_env_mapping("<<FRAGMINT_ROOT>>")
+        except ValueError as exc:
+            if not str(exc).startswith(
+                "Missing required environment variable: 'FRAGMINT_ROOT'"
+            ):
+                raise
+            root = Path.home() / ".fragmint"
+        return Path(root).resolve()
 
     @staticmethod
     def select(*args):
