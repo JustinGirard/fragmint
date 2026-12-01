@@ -10,6 +10,8 @@ description: Wire Node MCP's standardized operations into an ergonomic Fragmint 
 assigned_agent:
   url: http://127.0.0.1:4096/server/aHR0cDovLzEyNy4wLjAuMTo0MDk2/session/ses_e06a4070affeJDQMK3FeqU3Ulv
   name: FragmintConnect
+labels:
+- Backlog
 ---
 
 # Fragmint TDD — Python node and graph journey

@@ -5,6 +5,7 @@ import hashlib
 import io
 from functools import partial
 from pathlib import Path, PurePosixPath
+import re
 import stat
 import time
 from urllib.parse import urlsplit
@@ -27,10 +28,11 @@ from nodejobs.dependencies.CachingComponent import CachingComponent
 from .destinations import HttpDestination, LocalDestination
 from .registries import GraphRegistry, HttpGraphRegistry, LocalGraphRegistry
 from .models import (
-    AccountCredentials, ConnectionSpec, CreateNodeRequest, DownloadBytesResult, DownloadGraphRequest,
+    AccountCredentials, ConnectionSpec, CreateGraphRequest, CreateNodeRequest, DownloadBytesResult, DownloadGraphRequest,
     DownloadTicketResult, GraphDownloadReceipt, GraphFileResult, GraphListResult,
     GraphNodeEntry, GraphOperationResult, GraphReadResult, GraphRecord,
-    GraphRegistrationResult, GraphUploadReceipt, GetNodeRequest, HttpInvokeRequest,
+    GraphOperationRequest, ExecuteGraphRequest, GraphRegistrationResult, GraphUploadReceipt,
+    GetNodeRequest, HttpInvokeRequest,
     ListGraphsRequest, NodeDetail, NodeRecord, PreparedDownload, InstallResult,
     NodeDefinition, UploadGraphFileRequest, UploadGraphRequest, UploadResult,
 )
@@ -103,10 +105,25 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
     @classmethod
     def get_command_map(cls):
         return {
+            "create_graph": {
+                "required_args": ["d_request"],
+                "method": cls.create_graph,
+                "request_type": CreateGraphRequest,
+            },
             "create_node": {
                 "required_args": ["d_request"],
                 "method": cls.create_node,
                 "request_type": CreateNodeRequest,
+            },
+            "graph_op": {
+                "required_args": ["d_request"],
+                "method": cls.graph_op,
+                "request_type": GraphOperationRequest,
+            },
+            "execute_graph": {
+                "required_args": ["d_request"],
+                "method": cls.execute_graph,
+                "request_type": ExecuteGraphRequest,
             },
             "list_graphs": {
                 "required_args": ["d_request"],
@@ -197,6 +214,40 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
         ))
 
     @staticmethod
+    def graph_op(d_request):
+        d_request = GraphOperationRequest(d_request)
+        Fragmint._reject_local_host(d_request.host)
+        if d_request.host is None:
+            return LocalDestination.graph_op(d_request)
+        return Fragmint.invoke(d_request, "graph_op", GraphOpArgs({
+            GraphOpArgs.root_path: f"<gid-{d_request.id}->/",
+            GraphOpArgs.execution_graph_path: "executions/Default.json",
+            GraphOpArgs.op: d_request.op,
+            GraphOpArgs.payload: d_request.payload,
+            ListGraphsArgs.auth_email: d_request.account.email,
+            ListGraphsArgs.auth_token: d_request.account.token,
+        }))
+
+    @staticmethod
+    def execute_graph(d_request):
+        d_request = ExecuteGraphRequest(d_request)
+        Fragmint._reject_local_host(d_request.host)
+        if d_request.host is None:
+            return LocalDestination.execute_graph(d_request)
+        return Fragmint.invoke(d_request, "execute", ExecuteArgs({
+            ExecuteArgs.data_session: NodeTarget({
+                NodeTarget.root_path: f"<gid-{d_request.id}->/",
+                NodeTarget.cache_path: "execution",
+                NodeTarget.class_path: "",
+                NodeTarget.class_name: "GraphExecutionNode",
+            }),
+            ExecuteArgs.name: "execute",
+            ExecuteArgs.args: {"graph": "executions/Default.json"},
+            ListGraphsArgs.auth_email: d_request.account.email,
+            ListGraphsArgs.auth_token: d_request.account.token,
+        }))
+
+    @staticmethod
     def _upload_bytes(d_request, graph_id, relative_path, raw):
         d_account = d_request.account
         digest = hashlib.sha256(raw).hexdigest()
@@ -241,6 +292,50 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
         if d_final.status != "ok" or d_final.upload.status != "finalized":
             raise RuntimeError("finalize_upload_failed")
         return upload_id
+
+    @staticmethod
+    def _register_empty_graph(d_request, graph_id, name):
+        account = d_request.account
+        registered = GraphRegistrationResult(Fragmint.invoke(
+            d_request, "register_graph", RegisterGraphByIdArgs({
+                RegisterGraphByIdArgs.auth_email: account.email,
+                RegisterGraphByIdArgs.auth_token: account.token,
+                RegisterGraphByIdArgs.graph_id: graph_id,
+                RegisterGraphByIdArgs.graph_name: name,
+                RegisterGraphByIdArgs.overwrite: False,
+            })
+        ))
+        if registered.status != "ok" or registered.graph_id != graph_id:
+            raise RuntimeError("register_graph_failed")
+        added = GraphFileResult(Fragmint.invoke(
+            d_request, "add_graph", AddGraphArgs({
+                AddGraphArgs.auth_email: account.email,
+                AddGraphArgs.auth_token: account.token,
+                AddGraphArgs.key: f"{name}_save.json",
+                AddGraphArgs.root_path: f"<gid-{graph_id}->/",
+                AddGraphArgs.affect_files: True,
+            })
+        ))
+        if added.status != "ok" or not added.files_created:
+            raise RuntimeError("create_graph_files_failed")
+
+    @staticmethod
+    def create_graph(d_request):
+        d_request = CreateGraphRequest(d_request)
+        Fragmint._reject_local_host(d_request.host)
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}", d_request.name):
+            raise ValueError("invalid_graph_name")
+        if d_request.host is None:
+            return LocalDestination.create_graph(d_request)
+        graph_id = f"graph-{uuid.uuid4().hex}"
+        Fragmint._register_empty_graph(d_request, graph_id, d_request.name)
+        matching = [
+            graph for graph in Fragmint.list_graphs(ListGraphsRequest(d_request))
+            if graph.id == graph_id and graph.name == d_request.name
+        ]
+        if len(matching) != 1:
+            raise RuntimeError("created_graph_readback_failed")
+        return matching[0]
 
     @staticmethod
     def list_graphs(d_request):
@@ -501,28 +596,7 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
             ):
                 raise RuntimeError("default_graph_owner_mismatch")
         else:
-            d_registered = GraphRegistrationResult(Fragmint.invoke(
-                d_request, "register_graph", RegisterGraphByIdArgs({
-                    RegisterGraphByIdArgs.auth_email: d_account.email,
-                    RegisterGraphByIdArgs.auth_token: d_account.token,
-                    RegisterGraphByIdArgs.graph_id: graph_id,
-                    RegisterGraphByIdArgs.graph_name: "Default",
-                    RegisterGraphByIdArgs.overwrite: False,
-                })
-            ))
-            if d_registered.status != "ok" or d_registered.graph_id != graph_id:
-                raise RuntimeError("register_default_graph_failed")
-            d_added = GraphFileResult(Fragmint.invoke(
-                d_request, "add_graph", AddGraphArgs({
-                    AddGraphArgs.auth_email: d_account.email,
-                    AddGraphArgs.auth_token: d_account.token,
-                    AddGraphArgs.key: "Default_save.json",
-                    AddGraphArgs.root_path: f"<gid-{graph_id}->/",
-                    AddGraphArgs.affect_files: True,
-                })
-            ))
-            if d_added.status != "ok" or not d_added.files_created:
-                raise RuntimeError("create_default_graph_files_failed")
+            Fragmint._register_empty_graph(d_request, graph_id, "Default")
 
         d_created = GraphOperationResult(Fragmint.invoke(
             d_request, "graph_op", GraphOpArgs({
@@ -540,22 +614,23 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
         if d_created.status != "ok":
             raise RuntimeError("create_node_failed")
 
-        d_edited = Fragmint.invoke(
-            d_request, "graph_op", GraphOpArgs({
-                GraphOpArgs.root_path: f"<gid-{graph_id}->/",
-                GraphOpArgs.execution_graph_path: "executions/Default.json",
-                GraphOpArgs.op: "set_fields",
-                GraphOpArgs.payload: SetFieldsPayload({
-                    SetFieldsPayload.node_id: d_created.result.node_id,
-                    SetFieldsPayload.dep_method: "set_data",
-                    SetFieldsPayload.values: d_request.node.fields,
-                }),
-                ListGraphsArgs.auth_email: d_account.email,
-                ListGraphsArgs.auth_token: d_account.token,
-            })
-        )
-        if d_edited["status"] != "ok":
-            raise RuntimeError("edit_node_failed")
+        if d_request.node.fields:
+            d_edited = Fragmint.invoke(
+                d_request, "graph_op", GraphOpArgs({
+                    GraphOpArgs.root_path: f"<gid-{graph_id}->/",
+                    GraphOpArgs.execution_graph_path: "executions/Default.json",
+                    GraphOpArgs.op: "set_fields",
+                    GraphOpArgs.payload: SetFieldsPayload({
+                        SetFieldsPayload.node_id: d_created.result.node_id,
+                        SetFieldsPayload.dep_method: "set_data",
+                        SetFieldsPayload.values: d_request.node.fields,
+                    }),
+                    ListGraphsArgs.auth_email: d_account.email,
+                    ListGraphsArgs.auth_token: d_account.token,
+                })
+            )
+            if d_edited["status"] != "ok":
+                raise RuntimeError("edit_node_failed")
         return NodeRecord({
             NodeRecord.id: d_created.result.node_id,
             NodeRecord.name: d_request.node.name,
@@ -566,6 +641,9 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
 class _GraphOps:
     def __init__(self, dispatch):
         self._dispatch = dispatch
+
+    def create_graph(self, *, name):
+        return self._dispatch({CreateGraphRequest.name: name}, command="create_graph")
 
     def __getattr__(self, name):
         if name.startswith("_") or name not in Fragmint.get_command_map():

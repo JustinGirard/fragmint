@@ -4,7 +4,10 @@ Local and remote examples form a parity pair: test every new or changed
 destination-dependent behavior on both real paths, and flag one-sided tests
 as critical. See [`docs/development.md`](../development.md).
 
-This guide covers the implemented Python node-and-graph journey. It does not
+For ordinary application development, start with the ergonomic
+[Connect/V2 journey](client.md#ordinary-development-connectv2).
+This guide retains the specialized connection, static and CLI call styles;
+they serve different consumers. It does not
 describe a `FragmintClient` object, `client.nodes`, or `client.graphs`: the
 current public operations live on `Fragmint` and its command-backed connection.
 
@@ -37,19 +40,25 @@ combines its spec with each command payload and dispatches through the
 `Fragmint` registry; it has no per-operation proxy methods or `close()` method.
 
 An HTTP-origin host uses `HttpDestination` and the real NodeJobs `/cmd`
-transport to the Node MCP host. An existing local directory uses
-`LocalDestination`, its `.fragmint-index` graph registry, and persisted files
-under `graphs/<graph-id>/`. `ConnectionSpec.data_session` supplies the connection's data session,
-not a replacement for `ConnectionSpec.host`.
+transport to the Node MCP host. Current local projects use
+`LocalDestination`, a project-root `data_session`, a
+`.fragmint-client/graph_index/graphs.json` index and persisted files under
+`.fragmint-client/graphs/<graph-id>/`; a directory-valued `host` is not
+accepted by the current connector. `.fragmint-index` is a legacy-migration
+boundary, not the current project index.
 
-The implemented registry commands are `create_node`, `list_graphs`,
-`get_node`, `download_graph`, `upload_graph`, and `upload_graph_file`.
+The implemented registry commands also include `create_graph`, `graph_op`,
+and `execute_graph`; their current ergonomic usage and verification limits
+are in [client.md](client.md). The examples below focus on `create_node`,
+`list_graphs`, `get_node`, `download_graph`, `upload_graph`, and
+`upload_graph_file`.
 Do not infer additional node editing, login, or cross-language parity from
 this Python interface.
 
 ## Usage
 
-Choose the style that fits your task. Each guide includes **local and remote**
+Choose the specialized style that fits your task when Connect/V2 is not the
+appropriate entry point. Each guide includes **local and remote**
 setup and a complete node-operation-to-graph-download example. The short
 snippets below show only the difference in call style; use the linked guide
 for imports, account setup, graph selection, and a runnable flow.

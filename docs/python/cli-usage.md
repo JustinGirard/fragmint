@@ -4,12 +4,14 @@ There is no separate graph-client CLI executable. For a one-off operation,
 run this short Python program **from your shell**. It uses the existing
 `Fragmint.run()` command registry. The token is prompted without echo and
 is not passed as a shell argument.
+For ordinary application development, prefer
+[Connect/V2](client.md#ordinary-development-connectv2).
 
 ## Local
 
-When prompted for the host, enter an existing absolute project directory,
-such as `/home/me/my-project`. The program finds the installed local
-`FieldSet` module for execution.
+When prompted for the destination, enter an existing absolute project
+directory, such as `/home/me/my-project`. The local request uses that
+directory as its project context, not as an HTTP `host`.
 
 ## Remote
 
@@ -41,12 +43,14 @@ from fragmint.client.models import (
 )
 
 os.environ["FRAGMINT_ROOT"] = str(Path.home() / "fragmint-state")
-host = input("Project directory or HTTP origin: ").strip()
+destination = input("Project directory or HTTP origin: ").strip()
 account = AccountCredentials({
     AccountCredentials.email: input("Account email: "),
     AccountCredentials.token: getpass("Account token: "),
 })
-local = Path(host).is_dir()
+local = Path(destination).is_dir()
+host = None if local else destination
+project_root = Path(destination) if local else Path.home() / "fragmint-session"
 class_map = (
     {"FieldSet": str(Path(field_set.__file__).resolve())}
     if local else None
@@ -55,6 +59,11 @@ created = Fragmint.run(
     __command=["create_node"],
     d_request=CreateNodeRequest({
         CreateNodeRequest.host: host,
+        CreateNodeRequest.data_session: (
+            DataSession({DataSession.f_root: str(project_root),
+                         DataSession.f_unlocked: True})
+            if local else None
+        ),
         CreateNodeRequest.account: account,
         CreateNodeRequest.node: NodeDefinition({
             NodeDefinition.type: "FieldSet",
@@ -67,7 +76,7 @@ connection = Fragmint.connect(ConnectionSpec({
     ConnectionSpec.host: host,
     ConnectionSpec.account: account,
     ConnectionSpec.data_session: DataSession({
-        DataSession.f_root: str(Path.home() / "fragmint-session"),
+        DataSession.f_root: str(project_root),
         DataSession.f_unlocked: True,
     }),
     ConnectionSpec.execute_class_map: class_map,

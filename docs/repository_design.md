@@ -18,6 +18,11 @@ The client experience is conceptually similar to Git:
 
 A user may organize their graphs, nodes, assets and ordinary files however they choose.
 
+The following directory mapping is **conceptual design**, not automatic
+Connect/V2 registration: naming a directory `GraphOne` does not create a
+graph. Use `connection.graph_ops.create_graph(name=...)` for an explicit
+empty graph; see [the current Python guide](python/client.md).
+
 For example:
 
 ```text
@@ -234,6 +239,11 @@ Fragmint should establish and discover repository contexts using conventions ana
 
 Connecting to an ordinary uninitialized project directory should establish its managed repository and default graph through the appropriate initialization mechanisms.
 
+That sentence is a design goal, not current Connect/V2 behavior:
+`connect_v2` alone does not persist Default. The first local
+`create_node_v2` initializes it; local named-graph creation requires an
+initialized project index.
+
 Connecting within an existing repository must respect that repository's identity.
 
 Accidental creation of independent nested repositories should be prevented.
@@ -246,14 +256,18 @@ Registration, discovery and identity resolution are engine responsibilities rath
 
 Fragmint intentionally uses dynamic class and method binding.
 
-Conceptually:
+Conceptually (not a current invocation recipe):
 
 ```python
-connection = Fragmint.connect(project)
+connection = Fragmint.connect_v2(
+    root_path=project_root, email=email, token=token,
+)
 
-node = connection.FieldSet("Gallery")
+node = connection.create_node_v2(
+    "FieldSet", name="Gallery", fields={"title": "Example", "count": 1},
+)
 
-node.set_data({"value": "example"})
+# For supported node-method calls, see the Connect/V2 developer guide.
 ```
 
 The interface resolves the appropriate execution class and target through the existing registration and dispatch machinery.

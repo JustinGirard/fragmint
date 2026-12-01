@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ai_services import node_mcp
-from ai_services.nodes import replicate_node
+from ai_services.nodes import merge_list, replicate_node
 from ai_services.nodes.auth_user_directory import AuthUserDirectory
 from clients.python.client_auth import ClientAuth
 from clients.python.client_data import (
@@ -20,7 +20,7 @@ from clients.python.client_data import (
 from clients.python.client_service import ClientService
 from fragmint.client.models import AccountCredentials
 from nodejobs.dependencies.BaseSession import DataSession
-from nodejobs.dependencies import python_command
+from nodejobs.dependencies import graph_executor, python_command
 
 
 def start_test_host(root: Path):
@@ -49,6 +49,8 @@ def start_test_host(root: Path):
             "FieldSet": str(
                 Path(node_mcp.__file__).parent / "nodes" / "field_set.py"
             ),
+            "GraphExecutionNode": str(Path(graph_executor.__file__).resolve()),
+            "MergeList": str(Path(merge_list.__file__).resolve()),
             "PythonCommand": str(Path(python_command.__file__).resolve()),
             "ReplicateCachingComponent": str(
                 Path(replicate_node.__file__).resolve()
@@ -119,7 +121,8 @@ def register_test_account(root: str):
         "list_graphs", "register_graph", "add_graph",
         "graph_op", "graph_op_create_node", "graph_op_set_fields",
         "graph_op_get_graph",
-        "execute", "execute_fieldset_set_data",
+        "execute", "execute_graphexecutionnode_execute",
+        "execute_fieldset_set_data",
         "execute_pythoncommand_run_command",
         "execute_replicatecachingcomponent_run_prediction",
         "fs", "fs_list", "fs_read_bytes",

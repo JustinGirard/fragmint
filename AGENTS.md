@@ -13,9 +13,11 @@ postponing annotation evaluation.
 
 ## Purpose and boundaries
 
-This repository owns Fragmint SDK domain logic. Python currently implements
-the bounded Node MCP graph and default-graph node client methods documented in
-`docs/python/client.md`; the other languages are not yet at parity. The goal is
+This repository owns Fragmint SDK domain logic. For ordinary Python
+application work start with the ergonomic Connect/V2 journey in
+`docs/python/client.md`; keep the specialized static, CLI and typed
+interfaces documented for their own use cases. Do not recreate graph
+management in applications. The other languages are not yet at parity. The goal is
 clear, comparable client APIs and end-to-end tests across languages, starting
 from the verified Python journey. Do not describe planned cross-language
 methods or production integrations as implemented. Do not design or implement
@@ -24,8 +26,9 @@ separate specification. Do not move domain behavior back into NodeJobs. Reuse
 NodeJobs infrastructure where distributed and technically compatible; do not
 copy upstream frameworks without a provenance/licensing review.
 
-For the tested local/remote graph file taxonomy and Python call examples,
+For local/remote graph file taxonomy and specialized typed examples,
 see [`docs/python/graph_connection_guide.md`](docs/python/graph_connection_guide.md).
+Its retained test-run tree is not the current local Connect/V2 layout.
 
 ## Source code ownership by language
 

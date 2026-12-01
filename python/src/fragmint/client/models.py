@@ -35,6 +35,29 @@ class CreateNodeRequest(BaseData):
     node: NodeDefinition
 
 
+class CreateGraphRequest(BaseData):
+    host: (str, None)
+    data_session: (DataSession, None)
+    account: AccountCredentials
+    name: str
+
+
+class GraphOperationRequest(BaseData):
+    host: (str, None)
+    data_session: (DataSession, None)
+    account: AccountCredentials
+    id: str
+    op: str
+    payload: dict
+
+
+class ExecuteGraphRequest(BaseData):
+    host: (str, None)
+    data_session: (DataSession, None)
+    account: AccountCredentials
+    id: str
+
+
 class ConnectionSpec(BaseData):
     host: (str, None)
     account: AccountCredentials

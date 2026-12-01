@@ -7,12 +7,20 @@ critical; see [`docs/development.md`](../development.md).
 This guide describes the Python operations exercised by
 [`test_node_graph_e2e.py`](../../python/tests/test_node_graph_e2e.py) and
 [`test_graph_registries.py`](../../python/tests/test_graph_registries.py).
-See [current Python client methods](client.md) for the broader API boundary.
+For ordinary graph construction, start with the Connect/V2 journey in
+[current Python client methods](client.md). The typed examples below
+document the separate, lower-level journey tested here.
 These tests use an isolated real Node MCP host, real HTTP `/cmd` calls, local
 files, and separate persisted-data read-back. They do not demonstrate
 TypeScript, JavaScript, or C# parity.
 
 ## Where the files live
+
+Current local Connect/V2 projects use
+`<project>/.fragmint-client/graph_index/graphs.json` and
+`<project>/.fragmint-client/graphs/<graph-id>/`. The tree below describes
+the specifically retained test run, not the current V2 project layout.
+The registration root remains separate (`FRAGMINT_ROOT` or `~/.fragmint`).
 
 The following names came from the retained `node_mcp_graph_journey_cb81226c8114488ba9374a7b2b7666b3`
 test run. Graph IDs, node IDs, hash filenames, and test roots change between
@@ -48,8 +56,9 @@ local-client/fragmint/
 
 The configured `FRAGMINT_ROOT` is separate from the project. Its
 `registrations/projects.json` inventories local project roots and graph IDs.
-The project's `fragmint/graph_index/graphs.json` indexes its graphs, while
-`fragmint/graphs/<graph-id>/` holds graph files. Selection requires both the
+In that run, `fragmint/graph_index/graphs.json` indexes its graphs, while
+`fragmint/graphs/<graph-id>/` holds graph files. Current local V2 projects
+use the `.fragmint-client/` paths above. Selection requires both the
 registration and the account-owned project index row. `executions/Default.json`
 holds the graph's node entries; the `nd_.../*.json` file is node cache data.
 The connection also uses a separate `.fragmint-client/` cache under its
@@ -87,9 +96,10 @@ artifacts; they are not the server's authoritative storage.
 
 Use a real account issued for the selected host; `AccountCredentials` only
 packages an existing email and token. Configure `FRAGMINT_ROOT` to an
-absolute writable registration root before these operations. A directory
-`host` chooses local storage; an HTTP origin with an explicit port chooses
-the remote `/cmd` destination. These snippets assume `host`, `account`,
+absolute writable registration root before these operations. In the current
+connector, local storage uses `host=None` with a project-root `data_session`;
+an HTTP origin with an explicit port chooses the remote destination.
+The older typed snippets below assume `host`, `account`,
 `session_root`, `graph_id`, and `node_id` have been obtained for that
 destination; they are not placeholder credentials or fabricated server IDs.
 

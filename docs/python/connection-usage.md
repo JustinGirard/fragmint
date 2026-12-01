@@ -1,8 +1,9 @@
 # Connection/class-style Python usage
 
-Use a connection when you expect to make several calls. Before running either
-example, set the required `FRAGMINT_ROOT` registration directory to an absolute
-writable path:
+For ordinary graph construction use [Connect/V2](client.md#ordinary-development-connectv2).
+This page retains the specialized typed connection journey. Before running
+either example, set `FRAGMINT_ROOT` to the chosen absolute writable
+registration directory:
 
 ```python
 import os
@@ -19,7 +20,8 @@ Use an **existing** project directory. Local node execution needs the
 ```python
 from ai_services.nodes import field_set
 
-host = str(Path.home() / "my-existing-project")
+project_root = Path.home() / "my-existing-project"
+host = None
 class_map = {"FieldSet": str(Path(field_set.__file__).resolve())}
 ```
 
@@ -57,6 +59,11 @@ account = AccountCredentials({
 })
 created = Fragmint.create_node(CreateNodeRequest({
     CreateNodeRequest.host: host,
+    CreateNodeRequest.data_session: (
+        DataSession({DataSession.f_root: str(project_root),
+                     DataSession.f_unlocked: True})
+        if host is None else None
+    ),
     CreateNodeRequest.account: account,
     CreateNodeRequest.node: NodeDefinition({
         NodeDefinition.type: "FieldSet",
@@ -68,7 +75,8 @@ connection = Fragmint.connect(ConnectionSpec({
     ConnectionSpec.host: host,
     ConnectionSpec.account: account,
     ConnectionSpec.data_session: DataSession({
-        DataSession.f_root: str(Path.home() / "fragmint-session"),
+        DataSession.f_root: str(project_root if host is None
+                                else Path.home() / "fragmint-session"),
         DataSession.f_unlocked: True,
     }),
     ConnectionSpec.execute_class_map: class_map,
