@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import uuid
 import zipfile
 
-from ai_services.node_mcp import ExecuteArgs, NodeTarget
+from ai_services.node_mcp import ExecuteArgs, NodeMcpServer, NodeTarget
 from ai_services.nodes.merge_list import MergeList
 from ai_services.nodes.replicate_node import ReplicateCachingComponent
 from clients.python.client_auth import ClientAuth
@@ -538,43 +538,18 @@ class LocalDestination(BaseService):
     @staticmethod
     def graph_op(d_request):
         d_request = GraphOperationRequest(d_request)
-        if d_request.op != "set_fields":
-            raise ValueError(f"local_graph_op_unsupported:{d_request.op}")
-        payload = d_request.payload
-        node_id = payload["node_id"]
-        method = payload["dep_method"]
-        values = payload["values"]
-        if (not isinstance(method, str) or not method.strip()
-                or not isinstance(values, dict) or not values
-                or any(not isinstance(k, str) or not k.strip()
-                       for k in values)):
-            raise ValueError("invalid_set_fields_payload")
         graph_root, row = LocalGraphRegistry.select(
             GraphRegistry.registration_root(),
             LocalDestination._project_root(d_request),
             d_request.id,
             d_request.account.email,
         )
-        graph_path = graph_root / "executions" / f"{row.name}.json"
-        graph = LocalDestination.read_graph(graph_path)
-        if node_id not in graph:
-            raise KeyError(node_id)
-        dependencies = graph[node_id].setdefault("dependencies", {})
-        fields = dependencies.setdefault(method, {})
-        if not isinstance(fields, dict):
-            raise ValueError("local_graph_dep_method_not_object")
-        fields.update(values)
-        graph_path.write_text(json.dumps(graph, indent=2) + "\n", encoding="utf-8")
-        if LocalDestination.read_graph(graph_path) != graph:
-            raise RuntimeError("local_graph_readback_failed")
-        return {
-            "status": "ok",
-            "result": {
-                "node_id": node_id,
-                "dep_method": method,
-                "updated_fields": list(values),
-            },
-        }
+        return NodeMcpServer._cmd_graph_op(
+            root_path=str(graph_root),
+            execution_graph_path=f"executions/{row.name}.json",
+            op=d_request.op,
+            payload=d_request.payload,
+        )
 
     @staticmethod
     def execute_graph(d_request):

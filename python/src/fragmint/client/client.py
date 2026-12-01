@@ -699,13 +699,51 @@ class FragmintConnection(CachingComponent):
             root, graph_id,
         )
 
-    def create_node_v2(self, node_type, *, name, fields):
+    def create_node_v2(self, node_type, *, name, fields, path=None):
+        data_session = self.data_session if path is None else DataSession({
+            DataSession.f_root: str(path),
+            DataSession.f_unlocked: True,
+        })
         return self.graph_ops.create_node({
+            CreateNodeRequest.data_session: data_session,
             CreateNodeRequest.node: NodeDefinition({
                 NodeDefinition.type: node_type,
                 NodeDefinition.name: name,
                 NodeDefinition.fields: fields,
             }),
+        })
+
+    def delete_node_v2(self, node_name, *, path=None):
+        data_session = self.data_session if path is None else DataSession({
+            DataSession.f_root: str(path),
+            DataSession.f_unlocked: True,
+        })
+        graphs = [
+            graph for graph in self.graph_ops.list_graphs({
+                ListGraphsRequest.data_session: data_session,
+            })
+            if graph.name == "Default"
+        ]
+        if len(graphs) != 1:
+            raise ValueError("default_graph_not_unique")
+        graph_id = graphs[0].id
+        graph = GraphReadResult(self.graph_ops.graph_op({
+            GraphOperationRequest.data_session: data_session,
+            GraphOperationRequest.id: graph_id,
+            GraphOperationRequest.op: "get_graph",
+            GraphOperationRequest.payload: {},
+        })).result.graph
+        matches = [
+            node_id for node_id, entry in graph.items()
+            if GraphNodeEntry(entry).name == node_name
+        ]
+        if len(matches) != 1:
+            raise ValueError("node_selection_ambiguous_or_missing")
+        return self.graph_ops.graph_op({
+            GraphOperationRequest.data_session: data_session,
+            GraphOperationRequest.id: graph_id,
+            GraphOperationRequest.op: "delete_node",
+            GraphOperationRequest.payload: {"node_id": matches[0]},
         })
 
     def bind_default_graph_v2(self):

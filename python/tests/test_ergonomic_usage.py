@@ -44,6 +44,68 @@ def _assert_saved_value(host, root, destination, account, created, value):
     assert json.loads(values_files[0].read_text())["value"] == value
 
 
+@pytest.mark.parametrize("case", ("default", "created", "missing", "explicit"))
+def test_ergonomic_node_lifecycle(host, test_account, monkeypatch, case):
+    root = Path(host.root)
+    monkeypatch.setenv("FRAGMINT_ROOT", str(root / "fragmint_root"))
+    project = root / f"lifecycle-{case}"
+    project.mkdir()
+    connection = Fragmint.connect_v2(
+        root_path=project,
+        email=test_account.email,
+        token=test_account.token,
+    )
+    default, = connection.graph_ops.list_graphs()
+    assert default.name == "Default"
+    default_file = (
+        project / ".fragmint-client" / "graphs" / default.id
+        / "executions" / "Default.json"
+    )
+    assert json.loads(default_file.read_text()) == {}
+    dprint(f"PROOF connection created Default: case={case!r} graph={default.id!r}")
+
+    if case == "missing":
+        path = project / ".fragmint-client" / "graphs" / "missing"
+        with pytest.raises(FileNotFoundError):
+            connection.create_node_v2(
+                "FieldSet", name="Inputs", fields={}, path=path
+            )
+        with pytest.raises(FileNotFoundError):
+            connection.delete_node_v2("Inputs", path=path)
+        assert not path.exists()
+        assert json.loads(default_file.read_text()) == {}
+        dprint(f"PROOF missing graph rejected: path={str(path)!r}")
+        return
+
+    path = None
+    graph_file = default_file
+    if case in ("created", "explicit"):
+        graph = connection.graph_ops.create_graph(name="Next")
+        graph_root = project / ".fragmint-client" / "graphs" / graph.id
+        graph_file = graph_root / "executions" / "Next.json"
+        assert json.loads(graph_file.read_text()) == {}
+        if case == "created":
+            connection = Fragmint.connect_v2(
+                root_path=graph_root,
+                email=test_account.email,
+                token=test_account.token,
+            )
+        else:
+            path = graph_root
+
+    created = connection.create_node_v2(
+        "FieldSet", name="Inputs", fields={}, path=path
+    )
+    assert created.id in json.loads(graph_file.read_text())
+    if case != "default":
+        assert created.id not in json.loads(default_file.read_text())
+    dprint(f"PROOF node created: case={case!r} node={created.id!r}")
+    deletion = connection.delete_node_v2("Inputs", path=path)
+    assert deletion["status"] == "ok", deletion
+    assert created.id not in json.loads(graph_file.read_text())
+    dprint(f"PROOF node deleted: case={case!r} node={created.id!r}")
+
+
 @pytest.mark.parametrize("destination_kind", ("local", "remote"))
 def test_bound_fieldset_set_data_persists(
     host, test_account, monkeypatch, destination_kind, repository_integrity
