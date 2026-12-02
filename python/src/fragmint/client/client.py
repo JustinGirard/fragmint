@@ -306,7 +306,9 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
             })
         ))
         if registered.status != "ok" or registered.graph_id != graph_id:
-            raise RuntimeError("register_graph_failed")
+            raise RuntimeError(
+                f"register_graph_failed: {registered.error or registered.status}"
+            )
         added = GraphFileResult(Fragmint.invoke(
             d_request, "add_graph", AddGraphArgs({
                 AddGraphArgs.auth_email: account.email,

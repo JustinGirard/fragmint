@@ -120,6 +120,7 @@ def register_test_account(root: str):
     for command in (
         "list_graphs", "register_graph", "add_graph",
         "graph_op", "graph_op_create_node", "graph_op_set_fields",
+        "graph_op_delete_node",
         "graph_op_get_graph",
         "execute", "execute_graphexecutionnode_execute",
         "execute_fieldset_set_data",

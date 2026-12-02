@@ -86,6 +86,108 @@ def _server_registry(host, account):
 
 
 @pytest.mark.parametrize("kind", ("local", "remote"))
+def test_delete_unreferenced_node_persists(
+    host, test_account, monkeypatch, kind, repository_integrity
+):
+    root = Path(host.root)
+    monkeypatch.setenv("FRAGMINT_ROOT", str(root / "fragmint_root"))
+    project = root / "delete-unreferenced-project"
+    project.mkdir()
+    destination = project if kind == "local" else host.url
+    connection = _connect(
+        destination, test_account.credentials, project, kind=kind
+    )
+    keep = connection.create_node_v2(
+        "FieldSet", name="Keep", fields={"title": "keep"}
+    )
+    remove = connection.create_node_v2(
+        "FieldSet", name="Remove", fields={"title": "remove"}
+    )
+    graph_id = next(
+        graph.id for graph in _graphs(
+            destination, test_account.credentials, kind=kind
+        ) if graph.name == "Default"
+    )
+    deleted = connection.graph_ops.graph_op({
+        "id": graph_id, "op": "delete_node",
+        "payload": {"node_id": remove.id},
+    })
+    assert deleted["status"] == "ok"
+    assert deleted["result"]["deleted_node_id"] == remove.id
+    saved = _download(
+        destination, test_account.credentials, graph_id,
+        root / "delete-unreferenced-readback", kind=kind,
+    )
+    graph = json.loads(
+        (Path(saved.path) / "executions" / "Default.json").read_text()
+    )
+    assert remove.id not in graph
+    assert keep.id in graph
+    dprint(
+        f"PROOF delete unreferenced: kind={kind!r} "
+        f"deleted={remove.id!r} retained={keep.id!r}"
+    )
+    repository_integrity(project, kind)
+
+
+@pytest.mark.parametrize("kind", ("local", "remote"))
+def test_delete_referenced_node_replaces_inbound_reference(
+    host, test_account, monkeypatch, kind, repository_integrity
+):
+    root = Path(host.root)
+    monkeypatch.setenv("FRAGMINT_ROOT", str(root / "fragmint_root"))
+    project = root / "delete-referenced-project"
+    project.mkdir()
+    destination = project if kind == "local" else host.url
+    connection = _connect(
+        destination, test_account.credentials, project, kind=kind
+    )
+    source = connection.create_node_v2(
+        "FieldSet", name="Source", fields={"title": "original"}
+    )
+    dependent = connection.create_node_v2(
+        "FieldSet", name="Dependent", fields={"title": "dependent"}
+    )
+    graph_id = next(
+        graph.id for graph in _graphs(
+            destination, test_account.credentials, kind=kind
+        ) if graph.name == "Default"
+    )
+    linked = connection.graph_ops.graph_op({
+        "id": graph_id, "op": "set_fields",
+        "payload": {
+            "node_id": dependent.id, "dep_method": "set_data",
+            "values": {
+                "title": ["__ref", source.id, "set_data", "title"],
+            },
+        },
+    })
+    assert linked["status"] == "ok"
+    deleted = connection.graph_ops.graph_op({
+        "id": graph_id, "op": "delete_node",
+        "payload": {
+            "node_id": source.id, "replacement_value": "replacement",
+        },
+    })
+    assert deleted["status"] == "ok"
+    assert deleted["result"]["deleted_node_id"] == source.id
+    saved = _download(
+        destination, test_account.credentials, graph_id,
+        root / "delete-referenced-readback", kind=kind,
+    )
+    graph = json.loads(
+        (Path(saved.path) / "executions" / "Default.json").read_text()
+    )
+    assert source.id not in graph
+    assert graph[dependent.id]["dependencies"]["set_data"]["title"] == "replacement"
+    dprint(
+        f"PROOF delete referenced: kind={kind!r} "
+        f"deleted={source.id!r} dependent={dependent.id!r}"
+    )
+    repository_integrity(project, kind)
+
+
+@pytest.mark.parametrize("kind", ("local", "remote"))
 def test_overlapping_graphs_remain_isolated(
     host, test_account, monkeypatch, kind, repository_integrity
 ):
@@ -474,7 +576,7 @@ def test_concurrent_first_use_leaves_valid_registry(
             continue
         if kind == "remote" and (
             isinstance(error, RuntimeError)
-            and str(error) == "register_default_graph_failed"
+            and str(error) == "register_graph_failed: graph_registration_conflict"
         ):
             continue
         raise error

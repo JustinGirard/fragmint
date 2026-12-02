@@ -239,7 +239,8 @@ class GraphListResult(BaseData):
 
 class GraphRegistrationResult(BaseData):
     status: str
-    graph_id: str
+    graph_id: (str, None)
+    error: (str, None)
 
 
 class GraphFileResult(BaseData):
