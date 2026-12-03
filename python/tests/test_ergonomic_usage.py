@@ -73,6 +73,19 @@ def test_bound_fieldset_set_data_persists(
     created = connection.create_node_v2(
         "FieldSet", name="profile", fields={"title": "Initial", "count": 1}
     )
+    default = next(graph for graph in connection.graph_ops.list_graphs()
+                   if graph.name == "Default")
+    named = connection.graph_ops.create_graph(name="EmptyInventory")
+    populated = connection.graph_ops.list_nodes(graph_id=default.id)
+    empty = connection.graph_ops.list_nodes(graph_id=named.id)
+    assert [(node.id, node.name, node.type) for node in populated] == [
+        (created.id, "profile", "FieldSet")
+    ]
+    assert empty == []
+    assert connection.graph_ops.list_nodes(graph_id=default.id) == populated
+    dprint(f"PROOF graph isolation: destination={destination_kind!r} "
+           f"default={default.id!r} nodes={populated!r} "
+           f"named={named.id!r} nodes={empty!r}")
     profile = connection.FieldSet_v2("profile")
     result = profile.set_data({"value": "hello"})
     assert result["value"] == "hello"

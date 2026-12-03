@@ -95,6 +95,10 @@ class ListGraphsRequest(BaseData):
     account: AccountCredentials
 
 
+class ListNodesRequest(ListGraphsRequest):
+    id: str
+
+
 class DownloadGraphRequest(BaseData):
     host: (str, None)
     data_session: (DataSession, None)

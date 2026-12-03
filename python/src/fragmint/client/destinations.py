@@ -27,7 +27,7 @@ from .models import (
     CreateGraphRequest, CreateNodeRequest, DownloadGraphRequest, GetNodeRequest, GraphAssociation,
     GraphOperationRequest, ExecuteGraphRequest,
     GraphDownloadReceipt, GraphRecord, GraphUploadReceipt, HttpInvokeRequest,
-    ListGraphsRequest, LocalGraphIndex, LocalGraphRow, LocalGraphSave,
+    ListGraphsRequest, ListNodesRequest, LocalGraphIndex, LocalGraphRow, LocalGraphSave,
     LocalNodeDataSession, LocalNodeDependencies, LocalNodeEntry,
     LocalNodeSettings, NodeDetail, NodeRecord, ProfileFields, ProjectInventory,
     UploadGraphFileRequest, UploadGraphRequest,
@@ -717,6 +717,27 @@ class LocalDestination(BaseService):
                 GraphRegistry.registration_root(), d_root, d_id,
                 d_request.account.email,
             )
+        ]
+
+    @staticmethod
+    def list_nodes(d_request):
+        d_request = ListNodesRequest(d_request)
+        d_root = LocalDestination._project_root(d_request)
+        graph_root, graph_row = LocalGraphRegistry.select(
+            GraphRegistry.registration_root(), d_root,
+            d_request.id, d_request.account.email,
+        )
+        graph = LocalDestination.read_graph(
+            graph_root / "executions" / f"{graph_row.name}.json"
+        )
+        return [
+            NodeRecord({
+                NodeRecord.id: node_id,
+                NodeRecord.name: node.name,
+                NodeRecord.type: node.clas,
+            })
+            for node_id, entry in graph.items()
+            for node in [LocalNodeEntry(entry)]
         ]
 
     @staticmethod

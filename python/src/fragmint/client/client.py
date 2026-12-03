@@ -33,7 +33,7 @@ from .models import (
     GraphNodeEntry, GraphOperationResult, GraphReadResult, GraphRecord,
     GraphOperationRequest, ExecuteGraphRequest, GraphRegistrationResult, GraphUploadReceipt,
     GetNodeRequest, HttpInvokeRequest,
-    ListGraphsRequest, NodeDetail, NodeRecord, PreparedDownload, InstallResult,
+    ListGraphsRequest, ListNodesRequest, NodeDetail, NodeRecord, PreparedDownload, InstallResult,
     NodeDefinition, UploadGraphFileRequest, UploadGraphRequest, UploadResult,
 )
 
@@ -129,6 +129,11 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
                 "required_args": ["d_request"],
                 "method": cls.list_graphs,
                 "request_type": ListGraphsRequest,
+            },
+            "list_nodes": {
+                "required_args": ["d_request"],
+                "method": cls.list_nodes,
+                "request_type": ListNodesRequest,
             },
             "get_node": {
                 "required_args": ["d_request"],
@@ -363,12 +368,12 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
         ]
 
     @staticmethod
-    def _read_graph(d_request, graph_id):
+    def _read_graph(d_request, graph_id, graph_name="Default"):
         d_account = d_request.account
         d_result = GraphReadResult(Fragmint.invoke(
             d_request, "graph_op", GraphOpArgs({
                 GraphOpArgs.root_path: f"<gid-{graph_id}->/",
-                GraphOpArgs.execution_graph_path: "executions/Default.json",
+                GraphOpArgs.execution_graph_path: f"executions/{graph_name}.json",
                 GraphOpArgs.op: "get_graph",
                 ListGraphsArgs.auth_email: d_account.email,
                 ListGraphsArgs.auth_token: d_account.token,
@@ -377,6 +382,29 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
         if d_result.status != "ok":
             raise RuntimeError("get_graph_failed")
         return d_result.result.graph
+
+    @staticmethod
+    def list_nodes(d_request):
+        d_request = ListNodesRequest(d_request)
+        Fragmint._reject_local_host(d_request.host)
+        if d_request.host is None:
+            return LocalDestination.list_nodes(d_request)
+        matching = [
+            graph for graph in Fragmint.list_graphs(ListGraphsRequest(d_request))
+            if graph.id == d_request.id
+        ]
+        if len(matching) != 1:
+            raise ValueError("graph_not_registered_for_account")
+        graph = Fragmint._read_graph(d_request, d_request.id, matching[0].name)
+        return [
+            NodeRecord({
+                NodeRecord.id: node_id,
+                NodeRecord.name: node.name,
+                NodeRecord.type: node.clas,
+            })
+            for node_id, entry in graph.items()
+            for node in [GraphNodeEntry(entry)]
+        ]
 
     @staticmethod
     def get_node(d_request):
@@ -646,6 +674,9 @@ class _GraphOps:
 
     def create_graph(self, *, name):
         return self._dispatch({CreateGraphRequest.name: name}, command="create_graph")
+
+    def list_nodes(self, *, graph_id):
+        return self._dispatch({ListNodesRequest.id: graph_id}, command="list_nodes")
 
     def __getattr__(self, name):
         if name.startswith("_") or name not in Fragmint.get_command_map():

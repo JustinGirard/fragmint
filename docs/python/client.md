@@ -33,7 +33,13 @@ first = connection.create_node_v2(
 )
 default = next(g for g in connection.graph_ops.list_graphs()
                if g.name == "Default")
+nodes = connection.graph_ops.list_nodes(graph_id=default.id)
 ```
+
+`list_nodes(graph_id=...)` returns the graph's actual node IDs, names, and
+types as `NodeRecord` values; an empty graph returns an empty list. Supply the
+selected graph ID explicitly. Use the connector rather than reading managed
+graph files in an application.
 
 Connecting does not persist a graph or create an account. On a new local
 project, the first node creation initializes the project index and registered
