@@ -93,6 +93,51 @@ authenticate an account to a remote server.
 
 ### 3–4. Create nodes, configure fields and establish dependencies
 
+Graph management is class-agnostic. An incomplete node has no configured
+functional method until you configure it; alternatively provide the method
+and initial arguments at creation. Existing `create_node_v2` remains the
+Default-graph convenience API:
+
+```python
+graph = connection.graph_ops.create_graph(name="My Workflow")
+source = connection.graph_ops.create_node(
+    graph_id=graph.id, node_type="FieldSet", name="Source",
+    method="set_data", arguments={"name": None},
+)
+target = connection.graph_ops.create_node(
+    graph_id=graph.id, node_type="FieldSet", name="Target",
+    method="set_data", arguments={"name": None},
+)
+connection.bind_graph(graph.id)
+fieldset = connection.FieldSet_v2(target.id)
+fieldset.set_fields({"query": {"name": {"type": "str"}}})
+fieldset.set_data({"name": None})
+connection.graph_ops.connect(
+    graph_id=graph.id, source_id=source.id, source_slot="name",
+    destination_id=target.id, argument="name",
+)
+node = connection.graph_ops.get_node(graph_id=graph.id, node_id=target.id)
+assert node.method == "set_data"
+assert node.inputs["name"]["connected"]
+assert node.outputs == {}  # No persisted execution output yet.
+fieldset.set_data({"name": "Bob"})
+fieldset.set_data({"name": None})
+assert connection.graph_ops.get_port_value(
+    graph_id=graph.id, node_id=target.id, argument="name",
+)["connected"]
+```
+
+`get_node` reads graph assignments and persisted outputs without requiring
+FieldSet or loading a node class. Use ordinary bound-node Invoke for node-local
+FieldSet definitions and values; `get_graph` returns the canonical graph
+entry data. An unresolved connection has
+`available=False`; an available null has `available=True, value=None`.
+`set_port_value` writes a literal only to an unconnected input. Use
+`disconnect` to replace a connection explicitly; saving local values never
+replaces it. To create a GraphExecutionNode with a configured functional
+method, supply `method="execute"`; graph-context execution (GraphInvoke) is
+covered separately by Stage 3. Ordinary dynamic Invoke remains available.
+
 `create_node_v2(type, name=..., fields=...)` returns a node ID, name and
 type; its `fields` initialize `set_data` inputs in **Default**. To configure
 another method on an existing Default node, pass the graph and node IDs:

@@ -49,6 +49,19 @@ class GraphOperationRequest(BaseData):
     id: str
     op: str
     payload: dict
+    execute_class_map: (dict, None)
+
+
+class GraphBoundNode(BaseData):
+    id: str
+    name: str
+    type: str
+    method: (str, None)
+    fields: dict
+    local_values: (dict, None)
+    inputs: dict
+    outputs: dict
+    published_outputs: dict
 
 
 class ExecuteGraphRequest(BaseData):

@@ -1,6 +1,7 @@
 """Static HTTP adapter over the NodeJobs /cmd transport."""
 
 import asyncio
+import copy
 import hashlib
 import importlib.util
 import io
@@ -13,6 +14,7 @@ import uuid
 import zipfile
 
 from ai_services.node_mcp import DeleteNodePayload, ExecuteArgs, NodeTarget
+from ai_services.graph_node_management import GraphNodeManagement
 from ai_services.nodes.merge_list import MergeList
 from ai_services.nodes.replicate_node import ReplicateCachingComponent
 from clients.python.client_auth import ClientAuth
@@ -22,6 +24,7 @@ from nodejobs.dependencies.BaseService import BaseService
 from nodejobs.dependencies.BaseSession import DataSession
 from nodejobs.dependencies.field_set import FieldSet
 from nodejobs.dependencies.graph_executor import GraphExecutionNode
+from processing_graph.BaseProcessor import BaseProcessor
 
 from .models import (
     CreateGraphRequest, CreateNodeRequest, DownloadGraphRequest, GetNodeRequest, GraphAssociation,
@@ -136,6 +139,10 @@ class LocalDestination(BaseService):
             return
         claimed = {}
         for node_id, raw in nodes.items():
+            if node_id == "__outputs":
+                if not isinstance(raw, dict):
+                    problems.append(f"invalid_published_outputs: path={execution_path}")
+                continue
             try:
                 node = LocalNodeEntry(raw)
                 node_root = (
@@ -533,12 +540,19 @@ class LocalDestination(BaseService):
 
     @staticmethod
     def read_graph(graph_path):
+        if not graph_path.resolve().is_relative_to(graph_path.parent.parent.resolve()):
+            raise ValueError("local_graph_path_outside_root")
         return json.loads(graph_path.read_text(encoding="utf-8"))
 
     @staticmethod
     def graph_op(d_request):
         d_request = GraphOperationRequest(d_request)
-        if d_request.op not in ("set_fields", "delete_node"):
+        if d_request.op not in (
+            "set_fields", "delete_node", "create_node", "inspect_node",
+            "set_port_value", "add_connection",
+            "remove_connection", "get_graph", "graph_invoke",
+            "publish_output",
+        ):
             raise ValueError(f"local_graph_op_unsupported:{d_request.op}")
         graph_root, row = LocalGraphRegistry.select(
             GraphRegistry.registration_root(),
@@ -548,7 +562,122 @@ class LocalDestination(BaseService):
         )
         graph_path = graph_root / "executions" / f"{row.name}.json"
         graph = LocalDestination.read_graph(graph_path)
-        if d_request.op == "set_fields":
+        if d_request.op == "get_graph":
+            return {"status": "ok", "result": {"graph": graph}}
+        if d_request.op == "graph_invoke":
+            node_id = d_request.payload.get("node_id")
+            if node_id is not None and (
+                node_id not in graph or node_id == "__outputs"
+            ):
+                raise KeyError(node_id)
+            execution_graph = copy.deepcopy(graph)
+            context = {}
+            class_map = d_request.execute_class_map or {}
+            def load_class(class_name):
+                if class_name not in class_map:
+                    return None
+                class_path = Path(class_map[class_name])
+                if not class_path.is_file():
+                    raise FileNotFoundError(class_path)
+                spec = importlib.util.spec_from_file_location(
+                    f"_fragmint_graph_invoke_{class_name}", class_path,
+                )
+                if spec is None or spec.loader is None:
+                    raise ImportError(f"local_node_module_unloadable:{class_path}")
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return getattr(module, class_name)
+
+            for entry in execution_graph.values():
+                if not isinstance(entry, dict) or "clas" not in entry:
+                    continue
+                class_name = entry["clas"]
+                entry["settings"]["data_session"]["root"] = str(graph_root)
+                if class_name in context:
+                    continue
+                if class_name not in class_map:
+                    raise ValueError(f"local_node_class_not_mapped:{class_name}")
+                context[class_name] = load_class(class_name)
+            processor = BaseProcessor(execution_graph, context=context)
+            for node in processor.instanceMap.values():
+                if callable(getattr(node.inner_instance, "set_context", None)):
+                    node.inner_instance.ctx = context
+                    node.inner_instance.class_resolver = load_class
+            result = processor.process(
+                rootIn=node_id or "",
+                skip_dependencies=d_request.payload.get(
+                    "skip_dependencies", False,
+                ),
+            )
+            persisted = LocalDestination.read_graph(graph_path)
+            for executed_id, methods in result.items():
+                if executed_id == "__outputs":
+                    continue
+                if executed_id in persisted and isinstance(methods, dict) and methods:
+                    persisted[executed_id].setdefault("output", {}).update(methods)
+            graph_path.write_text(
+                json.dumps(persisted, indent=2) + "\n", encoding="utf-8",
+            )
+            if LocalDestination.read_graph(graph_path) != persisted:
+                raise RuntimeError("local_graph_invoke_readback_failed")
+            return {
+                "status": "ok",
+                "result": result[node_id] if node_id is not None else result,
+            }
+        if d_request.op == "inspect_node":
+            node_id = d_request.payload["node_id"]
+            return {
+                "status": "ok",
+                "result": GraphNodeManagement.inspect_node(graph, node_id),
+            }
+        if d_request.op == "create_node":
+            payload = d_request.payload
+            node_type = payload["clas"]
+            method = payload.get("dep_method")
+            arguments = payload.get("arguments")
+            if arguments is not None and method is None:
+                raise ValueError("graph_node_arguments_without_method")
+            node_id = f"nd_{uuid.uuid4().hex[:8]}"
+            graph[node_id] = {
+                "name": payload["name"], "clas": node_type,
+                "settings": {
+                    "data_session": {"root": "./"}, "cache_path": node_id,
+                },
+                "dependencies": {method: dict(arguments or {})} if method is not None else {},
+            }
+            result = {"node_id": node_id}
+        elif d_request.op == "set_port_value":
+            result = GraphNodeManagement.set_port_value(graph, d_request.payload)
+        elif d_request.op == "publish_output":
+            result = GraphNodeManagement.publish_output(graph, d_request.payload)
+        elif d_request.op == "add_connection":
+            payload = d_request.payload
+            source_id, destination_id = payload["src_node_id"], payload["dst_node_id"]
+            if source_id not in graph or destination_id not in graph:
+                raise KeyError("graph_connection_node_missing")
+            source, destination = graph[source_id], graph[destination_id]
+            source_methods = source.get("dependencies", {})
+            if ((source_methods and payload["src_method"] not in source_methods)
+                    or GraphNodeManagement.registered_method(destination) != payload["dst_method"]):
+                raise ValueError("graph_connection_method_mismatch")
+            destination["dependencies"][payload["dst_method"]][payload["dst_arg"]] = [
+                "__ref", source_id, payload["src_method"], payload["src_slot"],
+            ]
+            result = {"dst_node_id": destination_id}
+        elif d_request.op == "remove_connection":
+            payload = d_request.payload
+            destination_id = payload["dst_node_id"]
+            if destination_id not in graph:
+                raise KeyError(destination_id)
+            node = graph[destination_id]
+            if GraphNodeManagement.registered_method(node) != payload["dst_method"]:
+                raise ValueError("graph_connection_method_mismatch")
+            current = node["dependencies"][payload["dst_method"]].get(payload["dst_arg"])
+            if not (isinstance(current, list) and len(current) == 4 and current[0] == "__ref"):
+                raise ValueError("graph_connection_not_found")
+            node["dependencies"][payload["dst_method"]][payload["dst_arg"]] = None
+            result = {"dst_node_id": destination_id}
+        elif d_request.op == "set_fields":
             payload = d_request.payload
             node_id = payload["node_id"]
             method = payload["dep_method"]
@@ -632,7 +761,8 @@ class LocalDestination(BaseService):
         return runner.execute(LocalDestination.read_graph(graph_path))
 
     @staticmethod
-    def execute_node(graph_path, target, method, payload, class_map):
+    def execute_node(graph_path, target, method, payload, class_map,
+                     *, persist_graph_result=True):
         if not class_map or target.class_name not in class_map:
             raise ValueError("local_node_class_not_mapped")
         graph = LocalDestination.read_graph(graph_path)
@@ -669,6 +799,8 @@ class LocalDestination(BaseService):
         result = handler(**payload)
         if isinstance(result, dict) and "error" in result:
             raise RuntimeError(result["error"])
+        if not persist_graph_result:
+            return result
         persisted = (
             {key: value for key, value in result.items() if key != "_as_json"}
             if isinstance(result, dict) else result
@@ -733,11 +865,11 @@ class LocalDestination(BaseService):
         return [
             NodeRecord({
                 NodeRecord.id: node_id,
-                NodeRecord.name: node.name,
-                NodeRecord.type: node.clas,
+                NodeRecord.name: entry["name"],
+                NodeRecord.type: entry["clas"],
             })
             for node_id, entry in graph.items()
-            for node in [LocalNodeEntry(entry)]
+            if node_id != "__outputs"
         ]
 
     @staticmethod

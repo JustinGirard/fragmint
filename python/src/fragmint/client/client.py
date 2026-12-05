@@ -19,6 +19,7 @@ from ai_services.node_mcp import (
     PrepareDownloadArgs, RegisterGraphByIdArgs, RegisterUploadArgs,
     RequestDownloadBytesArgs, SetFieldsPayload, UploadChunkArgs,
 )
+from ai_services.graph_node_management import GraphNodeManagement
 from clients.python.client_data import InvokeSpec
 from nodejobs.dependencies.BaseData import BaseData
 from nodejobs.dependencies.BaseService import BaseService
@@ -30,7 +31,7 @@ from .registries import GraphRegistry, HttpGraphRegistry, LocalGraphRegistry
 from .models import (
     AccountCredentials, ConnectionSpec, CreateGraphRequest, CreateNodeRequest, DownloadBytesResult, DownloadGraphRequest,
     DownloadTicketResult, GraphDownloadReceipt, GraphFileResult, GraphListResult,
-    GraphNodeEntry, GraphOperationResult, GraphReadResult, GraphRecord,
+    GraphNodeEntry, GraphBoundNode, GraphOperationResult, GraphReadResult, GraphRecord,
     GraphOperationRequest, ExecuteGraphRequest, GraphRegistrationResult, GraphUploadReceipt,
     GetNodeRequest, HttpInvokeRequest,
     ListGraphsRequest, ListNodesRequest, NodeDetail, NodeRecord, PreparedDownload, InstallResult,
@@ -224,9 +225,15 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
         Fragmint._reject_local_host(d_request.host)
         if d_request.host is None:
             return LocalDestination.graph_op(d_request)
+        matching = [
+            graph for graph in Fragmint.list_graphs(ListGraphsRequest(d_request))
+            if graph.id == d_request.id
+        ]
+        if len(matching) != 1:
+            raise ValueError("graph_not_registered_for_account")
         return Fragmint.invoke(d_request, "graph_op", GraphOpArgs({
             GraphOpArgs.root_path: f"<gid-{d_request.id}->/",
-            GraphOpArgs.execution_graph_path: "executions/Default.json",
+            GraphOpArgs.execution_graph_path: f"executions/{matching[0].name}.json",
             GraphOpArgs.op: d_request.op,
             GraphOpArgs.payload: d_request.payload,
             ListGraphsArgs.auth_email: d_request.account.email,
@@ -399,11 +406,11 @@ class Fragmint(BaseService, metaclass=FragmintMeta):
         return [
             NodeRecord({
                 NodeRecord.id: node_id,
-                NodeRecord.name: node.name,
-                NodeRecord.type: node.clas,
+                NodeRecord.name: entry["name"],
+                NodeRecord.type: entry["clas"],
             })
             for node_id, entry in graph.items()
-            for node in [GraphNodeEntry(entry)]
+            if node_id != "__outputs"
         ]
 
     @staticmethod
@@ -678,6 +685,91 @@ class _GraphOps:
     def list_nodes(self, *, graph_id):
         return self._dispatch({ListNodesRequest.id: graph_id}, command="list_nodes")
 
+    def get_graph(self, *, graph_id):
+        return self._op(graph_id, "get_graph", {})["graph"]
+
+    def publish_output(self, *, graph_id, node_id, slot, alias):
+        return self._op(graph_id, "publish_output", {
+            "node_id": node_id, "slot": slot, "alias": alias,
+        })
+
+    def graph_invoke(self, *, graph_id, node_id=None, skip_dependencies=False):
+        return self._op(graph_id, "graph_invoke", {
+            "node_id": node_id,
+            "skip_dependencies": skip_dependencies,
+        })
+
+    def _op(self, graph_id, op, payload):
+        response = self._dispatch({
+            GraphOperationRequest.id: graph_id,
+            GraphOperationRequest.op: op,
+            GraphOperationRequest.payload: payload,
+        }, command="graph_op")
+        if response["status"] != "ok":
+            raise RuntimeError(f"graph_op_failed:{op}:{response}")
+        return response["result"]
+
+    def create_node(self, request=None, *, graph_id=None, node_type=None, name=None,
+                    method=None, arguments=None):
+        if request is not None:
+            return self._dispatch(request, command="create_node")
+        if arguments is not None and method is None:
+            raise ValueError("graph_node_arguments_without_method")
+        created = self._op(graph_id, "create_node", {
+            CreateNodePayload.clas: node_type,
+            CreateNodePayload.name: name,
+            CreateNodePayload.dep_method: method,
+            CreateNodePayload.arguments: arguments,
+        })
+        return NodeRecord({
+            NodeRecord.id: created["node_id"],
+            NodeRecord.name: name,
+            NodeRecord.type: node_type,
+        })
+
+    def configure_method(self, *, graph_id, node_id, method, arguments):
+        return self._op(graph_id, "set_fields", {
+            "node_id": node_id, "dep_method": method, "values": arguments,
+        })
+
+    def get_node(self, *, graph_id, node_id):
+        return GraphBoundNode(self._op(graph_id, "inspect_node", {
+            "node_id": node_id,
+        }))
+
+    def get_port_value(self, *, graph_id, node_id, argument):
+        return self.get_node(graph_id=graph_id, node_id=node_id).inputs[argument]
+
+    def get_output_value(self, *, graph_id, node_id, slot):
+        return self.get_node(graph_id=graph_id, node_id=node_id).outputs[slot]
+
+    def set_port_value(self, *, graph_id, node_id, argument, value):
+        method = self.get_node(graph_id=graph_id, node_id=node_id).method
+        return self._op(graph_id, "set_port_value", {
+            "node_id": node_id, "method": method,
+            "argument": argument, "value": value,
+        })
+
+    def connect(self, *, graph_id, source_id, source_slot, destination_id, argument,
+                source_method=None, destination_method=None):
+        graph = self.get_graph(graph_id=graph_id)
+        if source_id not in graph or destination_id not in graph:
+            raise KeyError("graph_connection_node_missing")
+        source_method = source_method or GraphNodeManagement.registered_method(graph[source_id])
+        destination_method = destination_method or GraphNodeManagement.registered_method(graph[destination_id])
+        return self._op(graph_id, "add_connection", {
+            "src_node_id": source_id, "src_method": source_method,
+            "src_slot": source_slot, "dst_node_id": destination_id,
+            "dst_method": destination_method, "dst_arg": argument,
+        })
+
+    def disconnect(self, *, graph_id, node_id, argument):
+        node = self.get_node(graph_id=graph_id, node_id=node_id)
+        return self._op(graph_id, "remove_connection", {
+            "dst_node_id": node_id, "dst_method": node.method,
+            "dst_arg": argument, "allow_null": True,
+        })
+
     def __getattr__(self, name):
         if name.startswith("_") or name not in Fragmint.get_command_map():
             raise AttributeError(name)
@@ -711,7 +803,10 @@ class FragmintConnection(CachingComponent):
         )
 
     def bind_graph(self, graph_id, *, project_root=None):
-        return self._bind_graph(graph_id, project_root=project_root)
+        binding = self._bind_graph(graph_id, project_root=project_root)
+        if self.spec.host is None:
+            self._bound_graph_id = graph_id
+        return binding
 
     def _bind_graph(self, graph_id, *, project_root=None):
         registration_root = GraphRegistry.registration_root()
@@ -733,13 +828,13 @@ class FragmintConnection(CachingComponent):
         )
 
     def create_node_v2(self, node_type, *, name, fields):
-        return self.graph_ops.create_node({
+        return self._dispatch({
             CreateNodeRequest.node: NodeDefinition({
                 NodeDefinition.type: node_type,
                 NodeDefinition.name: name,
                 NodeDefinition.fields: fields,
             }),
-        })
+        }, command="create_node")
 
     def bind_default_graph_v2(self):
         raise ValueError("redundant_public_default_graph_binding")
@@ -816,10 +911,17 @@ class FragmintConnection(CachingComponent):
         ):
             raise ValueError("node_target_outside_connection")
         if self.spec.host is None:
-            graph_path = LocalGraphRegistry.default_graph_path(
-                GraphRegistry.registration_root(), self.data_session.get_root(),
-                self.spec.account.email,
-            )
+            if getattr(self, "_bound_graph_id", None) is not None:
+                graph_root, row = LocalGraphRegistry.select(
+                    GraphRegistry.registration_root(), self.data_session.get_root(),
+                    self._bound_graph_id, self.spec.account.email,
+                )
+                graph_path = graph_root / "executions" / f"{row.name}.json"
+            else:
+                graph_path = LocalGraphRegistry.default_graph_path(
+                    GraphRegistry.registration_root(), self.data_session.get_root(),
+                    self.spec.account.email,
+                )
             if resolve_name:
                 resolved = NodeRecord.resolve_cache_path(
                     LocalDestination.read_graph(graph_path), node_type,
@@ -833,11 +935,16 @@ class FragmintConnection(CachingComponent):
             return LocalDestination.execute_node(
                 graph_path, target, method, data[ExecuteArgs.args],
                 self.spec.execute_class_map,
+                persist_graph_result=getattr(self, "_bound_graph_id", None) is None,
             )
         selected = self._select_remote_graph(target.root_path)
         if resolve_name:
+            matches = [graph for graph in Fragmint.list_graphs(ListGraphsRequest(self.spec))
+                       if graph.id == selected.graph_id]
+            if len(matches) != 1:
+                raise ValueError("remote_graph_not_registered_for_account")
             resolved = NodeRecord.resolve_cache_path(
-                Fragmint._read_graph(self.spec, selected.graph_id),
+                Fragmint._read_graph(self.spec, selected.graph_id, matches[0].name),
                 node_type, target.cache_path,
             )
             target = NodeTarget(target | {NodeTarget.cache_path: resolved})
