@@ -1,5 +1,7 @@
 # Command-line Python usage
 
+For the draft Connect/V2 graph development outline, see [Graph development and execution](graph-development-outline.md).
+
 There is no separate graph-client CLI executable. For a one-off operation,
 run this short Python program **from your shell**. It uses the existing
 `Fragmint.run()` command registry. The token is prompted without echo and

@@ -1,5 +1,7 @@
 # Fragmint — Repository Design Specification
 
+For the draft Connect/V2 graph development outline, see [Graph development and execution](python/graph-development-outline.md).
+
 ## 1. Design intention
 
 Fragmint is a logical, hierarchical graph filesystem with a dynamically bound execution interface.

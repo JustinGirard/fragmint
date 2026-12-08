@@ -1,5 +1,7 @@
 # Fragmint
 
+For the draft Connect/V2 graph development outline, see [Graph development and execution](docs/python/graph-development-outline.md).
+
 **A source home for the public Fragmint SDK** and its client-side graph and node workflows. The Python client now implements a bounded node/default-graph journey and whole-graph file transfers against Node MCP over real HTTP. The other language packages remain at an earlier scaffold stage; they do not yet have equivalent graph and node APIs.
 
 ## Project goal

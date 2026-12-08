@@ -1,5 +1,7 @@
 # Fragmint data model
 
+For the draft Connect/V2 graph development outline, see [Graph development and execution](python/graph-development-outline.md).
+
 ## Status
 
 This document records the intended local/HTTP graph identity model. The

@@ -779,14 +779,101 @@ class _GraphOps:
         return sorted(set(super().__dir__()) | Fragmint.get_command_map().keys())
 
 
+class _VirtualGraphNode:
+    def __init__(self, graph, record):
+        self.graph = graph
+        self.id = record.id
+        self.name = record.name
+        self.type = record.type
+        self._methods = graph.connection._bind_node_v2(
+            self.type, self.id, graph_id=graph.id,
+        )
+
+    def inspect(self):
+        return self.graph.connection.graph_ops.get_node(
+            graph_id=self.graph.id, node_id=self.id,
+        )
+
+    def invoke(self, method, arguments):
+        return getattr(self._methods, method)(arguments)
+
+    def run(self, *, skip_dependencies=False):
+        return self.graph.connection.graph_ops.graph_invoke(
+            graph_id=self.graph.id, node_id=self.id,
+            skip_dependencies=skip_dependencies,
+        )
+
+    def __getattr__(self, method):
+        return getattr(self._methods, method)
+
+
+class _VirtualGraph:
+    def __init__(self, connection, record):
+        self.connection = connection
+        self.id = record.id
+        self.name = record.name
+        self._nodes = {}
+
+    def list_nodes(self):
+        return self.connection.graph_ops.list_nodes(graph_id=self.id)
+
+    def create_node(self, node_type, *, name, method=None, arguments=None):
+        record = self.connection.graph_ops.create_node(
+            graph_id=self.id, node_type=node_type, name=name,
+            method=method, arguments=arguments,
+        )
+        node = _VirtualGraphNode(self, record)
+        self._nodes[record.id] = node
+        return node
+
+    def get_node(self, node_id):
+        if node_id in self._nodes:
+            return self._nodes[node_id]
+        record = self.connection.graph_ops.get_node(
+            graph_id=self.id, node_id=node_id,
+        )
+        node = _VirtualGraphNode(self, record)
+        self._nodes[node_id] = node
+        return node
+
+    def run(self, *, skip_dependencies=False):
+        return self.connection.graph_ops.graph_invoke(
+            graph_id=self.id, skip_dependencies=skip_dependencies,
+        )
+
+
 class FragmintConnection(CachingComponent):
     """Connection data and dynamic dispatch to static Fragmint commands."""
 
     spec: ConnectionSpec
 
+    def __init__(self, in_dict=None, trim=True):
+        super().__init__(in_dict, trim=trim)
+        self._virtual_graphs = {}
+
+    def _invalidate_graph_nodes(self, graph_id=None):
+        if graph_id is None:
+            for graph in self._virtual_graphs.values():
+                graph._nodes.clear()
+        elif graph_id in self._virtual_graphs:
+            self._virtual_graphs[graph_id]._nodes.clear()
+
     @property
     def graph_ops(self):
         return _GraphOps(self._dispatch)
+
+    def get_graph(self, graph_id):
+        if graph_id in self._virtual_graphs:
+            return self._virtual_graphs[graph_id]
+        matches = [
+            graph for graph in self.graph_ops.list_graphs()
+            if graph.id == graph_id
+        ]
+        if len(matches) != 1:
+            raise ValueError("graph_not_registered_for_account")
+        graph = _VirtualGraph(self, matches[0])
+        self._virtual_graphs[graph_id] = graph
+        return graph
 
     def select_graph(self, graph_id=None, *, project_root=None):
         registration_root = GraphRegistry.registration_root()
@@ -868,10 +955,20 @@ class FragmintConnection(CachingComponent):
             raise ValueError("remote_graph_not_registered_for_account")
         return selected
 
-    def _bind_node_v2(self, node_type, cache_path):
+    def _bind_node_v2(self, node_type, cache_path, *, graph_id=None):
         if not isinstance(cache_path, str) or not cache_path:
             raise ValueError("cache_path_required")
-        bound = getattr(self, node_type)(
+        methods = (
+            getattr(self, node_type)
+            if graph_id is None
+            else _NodeMethods(
+                lambda method, data, *, resolve_name=False: self._invoke_node(
+                    method, node_type=node_type, data=data,
+                    resolve_name=resolve_name, graph_id=graph_id,
+                )
+            )
+        )
+        bound = methods(
             BaseData({NodeTarget.cache_path: cache_path})
         )
         bound.resolve_name = True
@@ -888,7 +985,8 @@ class FragmintConnection(CachingComponent):
             )
         )
 
-    def _invoke_node(self, method, *, node_type, data, resolve_name=False):
+    def _invoke_node(self, method, *, node_type, data, resolve_name=False,
+                     graph_id=None):
         supplied = data.get(ExecuteArgs.data_session, {})
         target = NodeTarget({
             NodeTarget.root_path: self.data_session.get_root(),
@@ -911,10 +1009,14 @@ class FragmintConnection(CachingComponent):
         ):
             raise ValueError("node_target_outside_connection")
         if self.spec.host is None:
-            if getattr(self, "_bound_graph_id", None) is not None:
+            selected_graph_id = (
+                graph_id if graph_id is not None
+                else getattr(self, "_bound_graph_id", None)
+            )
+            if selected_graph_id is not None:
                 graph_root, row = LocalGraphRegistry.select(
                     GraphRegistry.registration_root(), self.data_session.get_root(),
-                    self._bound_graph_id, self.spec.account.email,
+                    selected_graph_id, self.spec.account.email,
                 )
                 graph_path = graph_root / "executions" / f"{row.name}.json"
             else:
@@ -935,16 +1037,26 @@ class FragmintConnection(CachingComponent):
             return LocalDestination.execute_node(
                 graph_path, target, method, data[ExecuteArgs.args],
                 self.spec.execute_class_map,
-                persist_graph_result=getattr(self, "_bound_graph_id", None) is None,
+                persist_graph_result=selected_graph_id is None,
             )
-        selected = self._select_remote_graph(target.root_path)
+        if graph_id is None:
+            selected = self._select_remote_graph(target.root_path)
+            selected_graph_id = selected.graph_id
+        else:
+            matching = [
+                graph for graph in Fragmint.list_graphs(ListGraphsRequest(self.spec))
+                if graph.id == graph_id
+            ]
+            if len(matching) != 1:
+                raise ValueError("remote_graph_not_registered_for_account")
+            selected_graph_id = graph_id
         if resolve_name:
             matches = [graph for graph in Fragmint.list_graphs(ListGraphsRequest(self.spec))
-                       if graph.id == selected.graph_id]
+                       if graph.id == selected_graph_id]
             if len(matches) != 1:
                 raise ValueError("remote_graph_not_registered_for_account")
             resolved = NodeRecord.resolve_cache_path(
-                Fragmint._read_graph(self.spec, selected.graph_id, matches[0].name),
+                Fragmint._read_graph(self.spec, selected_graph_id, matches[0].name),
                 node_type, target.cache_path,
             )
             target = NodeTarget(target | {NodeTarget.cache_path: resolved})
@@ -953,7 +1065,7 @@ class FragmintConnection(CachingComponent):
             ):
                 raise ValueError("node_target_outside_connection")
         outbound = NodeTarget({
-            NodeTarget.root_path: f"<gid-{selected.graph_id}->/",
+            NodeTarget.root_path: f"<gid-{selected_graph_id}->/",
             NodeTarget.cache_path: target.cache_path,
             NodeTarget.class_path: target.class_path,
             NodeTarget.class_name: node_type,
@@ -994,4 +1106,11 @@ class FragmintConnection(CachingComponent):
                 raise ValueError("command_outside_connection")
         elif request.host.rstrip("/") != self.spec.host.rstrip("/"):
             raise ValueError("command_outside_connection")
-        return registered["method"](request)
+        result = registered["method"](request)
+        if command == "graph_op" and request.op not in (
+            "get_graph", "inspect_node", "graph_invoke",
+        ):
+            self._invalidate_graph_nodes(request.id)
+        elif command == "create_node":
+            self._invalidate_graph_nodes()
+        return result

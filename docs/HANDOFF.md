@@ -1,5 +1,7 @@
 # Fragmint scaffold — observed verification and installation handoff
 
+For the draft Connect/V2 graph development outline, see [Graph development and execution](python/graph-development-outline.md).
+
 **Status: source ZIP complete for owner/agent review. No packages were published, no existing projects were modified, and nothing was installed into `/home/justin/projects`.**
 
 Archive top-level directory: `fragmint/`. This is an intentionally sparse application/domain scaffold with a real Hello World probe, not a completed graph API.

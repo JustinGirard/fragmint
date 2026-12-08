@@ -1,5 +1,7 @@
 # Public packaging and publishing (not authorized by this scaffold)
 
+For the draft Connect/V2 graph development outline, see [Graph development and execution](python/graph-development-outline.md).
+
 There are **four** independent registry packages in one source repository. Ordinary pushes and pull requests do **not** publish anything. `.github/workflows/release.yml` runs only via `workflow_dispatch` after explicit confirmation, repository variable enablement, and protected release environments.
 
 ## Owner prerequisites

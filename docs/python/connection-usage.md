@@ -1,5 +1,7 @@
 # Connection/class-style Python usage
 
+For the draft Connect/V2 graph development outline, see [Graph development and execution](graph-development-outline.md).
+
 For ordinary graph construction use [Connect/V2](client.md#ordinary-development-connectv2).
 This page retains the specialized typed connection journey. Before running
 either example, set `FRAGMINT_ROOT` to the chosen absolute writable

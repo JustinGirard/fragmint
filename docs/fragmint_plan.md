@@ -1,5 +1,7 @@
 # Fragmint connection-library plan — source-backed revision
 
+For the draft Connect/V2 graph development outline, see [Graph development and execution](python/graph-development-outline.md).
+
 > **Scope:** Package and organize existing graph, node, transport, and metadata
 > behavior in the Fragmint connection library. Node MCP and the existing editor
 > already solve substantial parts of these problems. A server test or editor

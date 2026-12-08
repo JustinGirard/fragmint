@@ -1,5 +1,7 @@
 # Architecture and boundaries
 
+For the draft Connect/V2 graph development outline, see [Graph development and execution](python/graph-development-outline.md).
+
 The repository is a **monorepo of independent SDK packages**, not a shared runtime. It centralizes ownership, fixtures, compatibility checks and agent guidance. Package consumers install only their own language artifact.
 
 ## Layering

@@ -1,5 +1,7 @@
 # Compatibility and release policy
 
+For the draft Connect/V2 graph development outline, see [Graph development and execution](python/graph-development-outline.md).
+
 | Package | Minimum specified runtime | Import strategy | Hosting |
 |---|---|---|---|
 | Python `fragmint` | CPython 3.11+ | `import fragmint`, `fragmint.server.host` | NodeJobs `CommandRegistryHost`, dependent on actual NodeJobs/ThinHost wheels |

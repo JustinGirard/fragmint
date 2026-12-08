@@ -1,5 +1,7 @@
 ## Status
 
+For the draft Connect/V2 graph development outline, see [Graph development and execution](python/graph-development-outline.md).
+
 **Status:** Proposed design; these classes are not yet implemented.
 
 This is a living development roadmap, **not a description of completed

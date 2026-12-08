@@ -1,5 +1,7 @@
 # Dependency inventory and unresolved integration checks
 
+For the draft Connect/V2 graph development outline, see [Graph development and execution](python/graph-development-outline.md).
+
 Source reference: [JustinGirard/nodejobs](https://github.com/JustinGirard/nodejobs), with inspected paths below. The source is a design reference; this scaffold does not embed or fork it.
 
 | SDK project | Existing upstream evidence | Implemented seam | Unresolved upstream/distribution work |

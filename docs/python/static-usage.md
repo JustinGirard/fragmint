@@ -1,5 +1,7 @@
 # Static Python usage
 
+For the draft Connect/V2 graph development outline, see [Graph development and execution](graph-development-outline.md).
+
 For ordinary graph construction use [Connect/V2](client.md#ordinary-development-connectv2).
 Use this specialized style when you do not want to retain a connection object. A static
 node call still needs a complete `ConnectionSpec`, including a `DataSession`.

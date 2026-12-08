@@ -1,5 +1,7 @@
 # Fragmint Python graph client: architecture and usage
 
+For the draft comprehensive Connect/V2 outline, see [Graph development and execution](graph-development-outline.md).
+
 Local and remote examples form a parity pair: test every new or changed
 destination-dependent behavior on both real paths, and flag one-sided tests
 as critical. See [`docs/development.md`](../development.md).

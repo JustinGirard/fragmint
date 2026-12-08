@@ -1,5 +1,7 @@
 # Python graph connection: tested calls and file taxonomy
 
+For the draft comprehensive Connect/V2 outline, see [Graph development and execution](graph-development-outline.md). This tested-call and file-taxonomy guide remains authoritative for its own scope.
+
 Review gate: every new or changed destination-dependent test case must use
 both real local and real remote destinations. Flag one-sided coverage as
 critical; see [`docs/development.md`](../development.md).

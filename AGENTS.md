@@ -1,5 +1,7 @@
 # AGENTS.md — Fragmint SDK
 
+For the draft Connect/V2 graph development outline, see [`docs/python/graph-development-outline.md`](docs/python/graph-development-outline.md); its historical regression baseline is not post-merge verification.
+
 For Python commands, activate `/home/justin/projects/venv` by default;
 see `docs/development.md` for the Python test commands.
 For the normal editable Python install, use `python -m pip install -e .`;

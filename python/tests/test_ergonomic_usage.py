@@ -60,6 +60,125 @@ def test_graph_bound_named_inspection(graph_connection):
     dprint(f"PROOF graph isolation: {destination=} {graph.id=} {node.id=}")
 
 
+def test_virtual_graph_mergelist_invoke_and_run(graph_connection):
+    connection, destination = graph_connection
+    created = connection.graph_ops.create_graph(name="VirtualMerge")
+    graph = connection.get_graph(created.id)
+    node = graph.create_node(
+        "MergeList", name="Merge", method="collect",
+        arguments={"query": ["red", "blue"], "merge": True},
+    )
+    assert graph.name == created.name
+    assert [item.id for item in graph.list_nodes()] == [node.id]
+    fetched = graph.get_node(node.id)
+    assert fetched.inspect().method == "collect"
+    assert fetched.collect({"query": ["green"], "merge": True})["list"] == ["green"]
+    assert fetched.invoke(
+        "collect", {"query": ["blue"], "merge": True},
+    )["list"] == ["blue"]
+    assert fetched.inspect().outputs == {}
+    assert fetched.run()["collect"]["list"] == ["red", "blue"]
+    assert graph.run()[node.id]["collect"]["list"] == ["red", "blue"]
+    assert connection.graph_ops.get_graph(graph_id=graph.id)[node.id][
+        "output"]["collect"]["list"] == ["red", "blue"]
+    dprint(f"PROOF virtual graph MergeList: {destination=} {graph.id=} {node.id=}")
+
+
+def test_virtual_graphs_keep_independent_fieldset_context(graph_connection):
+    connection, destination = graph_connection
+    first = connection.get_graph(
+        connection.graph_ops.create_graph(name="VirtualFirst").id
+    )
+    second = connection.get_graph(
+        connection.graph_ops.create_graph(name="VirtualSecond").id
+    )
+    a = first.create_node(
+        "FieldSet", name="Fields", method="set_data",
+        arguments={"value": "first-graph"},
+    )
+    b = second.create_node(
+        "FieldSet", name="Fields", method="set_data",
+        arguments={"value": "second-graph"},
+    )
+    connection.bind_graph(second.id)
+    assert a.set_data({"value": "first-private"})["value"] == "first-private"
+    assert b.invoke("set_data", {"value": "second-private"})[
+        "value"] == "second-private"
+    assert first.get_node(a.id).get_data({})["value"] == "first-private"
+    assert second.get_node(b.id).get_data({})["value"] == "second-private"
+    assert a.run()["set_data"]["value"] == "first-graph"
+    assert b.run()["set_data"]["value"] == "second-graph"
+    assert first.run()[a.id]["set_data"]["value"] == "first-graph"
+    assert second.run()[b.id]["set_data"]["value"] == "second-graph"
+    assert first.get_node(a.id).get_data({})["value"] == "first-graph"
+    assert second.get_node(b.id).get_data({})["value"] == "second-graph"
+    assert connection.graph_ops.get_graph(graph_id=first.id)[a.id][
+        "output"]["set_data"]["value"] == "first-graph"
+    assert connection.graph_ops.get_graph(graph_id=second.id)[b.id][
+        "output"]["set_data"]["value"] == "second-graph"
+    dprint(f"PROOF independent virtual graphs: {destination=} "
+           f"{first.id=} {second.id=}")
+
+
+def test_connection_retains_virtual_bindings(graph_connection):
+    connection, destination = graph_connection
+    graph = connection.get_graph(
+        connection.graph_ops.create_graph(name="RetainedBindings").id
+    )
+    assert connection.get_graph(graph.id) is graph
+    node = graph.create_node(
+        "FieldSet", name="Fields", method="set_data",
+        arguments={"value": "initial"},
+    )
+    assert graph.get_node(node.id) is node
+    assert node.set_data({"value": "first"})["value"] == "first"
+    assert node.get_data({})["value"] == "first"
+
+    other = Fragmint.connect(connection.spec)
+    assert other.get_graph(graph.id).get_node(node.id).get_data({})[
+        "value"
+    ] == "first"
+    assert other.get_graph(graph.id).get_node(node.id).set_data({
+        "value": "from-other",
+    })["value"] == "from-other"
+    assert node.get_data({})["value"] == "from-other"
+    assert graph.get_node(node.id) is node
+    dprint(f"PROOF virtual binding freshness: {destination=} {graph.id=}")
+
+    connection.graph_ops.configure_method(
+        graph_id=graph.id, node_id=node.id,
+        method="set_data", arguments={"value": "configured"},
+    )
+    rebound = graph.get_node(node.id)
+    assert rebound is not node
+    assert rebound.inspect().inputs["value"]["value"] == "configured"
+    assert rebound.get_data({})["value"] == "from-other"
+
+    connection.graph_ops._op(
+        graph.id, "delete_node",
+        {"node_id": node.id, "allow_null": True},
+    )
+    with pytest.raises(Exception):
+        graph.get_node(node.id)
+    with pytest.raises(Exception):
+        node.get_data({})
+    replacement = graph.create_node(
+        "FieldSet", name="Replacement", method="set_data",
+        arguments={"value": "replacement"},
+    )
+    assert graph.get_node(replacement.id) is replacement
+    assert replacement.set_data({"value": "persisted"})[
+        "value"
+    ] == "persisted"
+    assert other.get_graph(graph.id).get_node(replacement.id).get_data({})[
+        "value"
+    ] == "persisted"
+    dprint(
+        f"PROOF virtual binding invalidation/write-through: "
+        f"{destination=} {graph.id=} {replacement.id=}"
+    )
+
+
 @pytest.mark.parametrize("selected", (False, True))
 def test_graph_invoke_persists_canonical_outputs(
     graph_connection, selected, repository_integrity,

@@ -1,5 +1,7 @@
 # Development, testing and packaging
 
+For the draft Connect/V2 graph development outline and its historical regression commands, see [Graph development and execution](python/graph-development-outline.md). Its baseline is not a post-merge test result.
+
 Use commands relative to **repository root** unless a directory is shown. Install dependencies in isolated developer environments; do not install into production systems while bootstrapping the SDK.
 
 ## Python (>=3.11)

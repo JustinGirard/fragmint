@@ -1,5 +1,7 @@
 # Python client: current methods
 
+For the draft comprehensive Connect/V2 outline, see [Graph development and execution](graph-development-outline.md). Verify examples against the current API before treating the draft as a runnable guide.
+
 For tests of destination-dependent client behavior, require real local and
 real remote cases together; flag one-sided coverage as critical. See
 [`docs/development.md`](../development.md).
